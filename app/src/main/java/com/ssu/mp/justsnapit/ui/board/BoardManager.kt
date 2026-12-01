@@ -34,6 +34,7 @@ internal fun BoardManager(
     onCreate: suspend (String) -> Unit,
     onRename: suspend (Board, String) -> Unit,
     onEditBackground: (Board) -> Unit,
+    onOpenPrint: () -> Unit,
     onInspectDelete: suspend (Board) -> BoardDeleteInfo,
     onDelete: suspend (Board, BoardDeleteAction) -> Unit,
     onClose: () -> Unit
@@ -189,8 +190,15 @@ internal fun BoardManager(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            // 하단 닫기 버튼 우측 정렬 배치
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            // 하단 출력 신청 버튼과 닫기 버튼을 양쪽 정렬 배치
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(enabled = !submitting, onClick = onOpenPrint) {
+                    Text("출력 신청", color = Lime, fontWeight = FontWeight.SemiBold)
+                }
                 TextButton(enabled = !submitting, onClick = onClose) {
                     Text("닫기", color = Color.LightGray)
                 }

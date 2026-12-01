@@ -68,6 +68,26 @@ data class BoardStickerRow(
     val zIndex: Int
 )
 
+@Entity(tableName = "print_requests")
+data class PrintRequestEntity(
+    @PrimaryKey val id: String,
+    val targetType: String,
+    val boardId: String,
+    val boardName: String,
+    val stickerIdsJson: String,
+    val stickerCount: Int,
+    val finish: String,
+    val sizeOption: String,
+    val quantity: Int,
+    val recipientName: String,
+    val phone: String,
+    val address: String,
+    val note: String = "",
+    val status: String = "신청 완료",
+    val createdAt: Long,
+    val pendingSync: Boolean = true
+)
+
 @Dao
 interface StickerDao {
     // 삭제되지 않은 스티커를 생성 순서대로 조회
@@ -266,9 +286,34 @@ interface BoardDao {
     suspend fun loadStickersForBoard(boardId: String): List<BoardStickerRow>
 }
 
+@Dao
+interface PrintRequestDao {
+    // 저장된 출력 신청 내역을 최신 순서대로 조회
+    @Query("SELECT * FROM print_requests ORDER BY createdAt DESC, id DESC")
+    suspend fun loadPrintRequests(): List<PrintRequestEntity>
+
+    // 식별자가 같은 출력 신청의 존재 여부를 확인
+    @Query("SELECT COUNT(*) FROM print_requests WHERE id = :id")
+    suspend fun countPrintRequest(id: String): Int
+
+    // 새 출력 신청 내역을 저장
+    @Insert
+    suspend fun insertPrintRequest(request: PrintRequestEntity)
+
+    // 지정한 출력 신청 내역을 삭제
+    @Query("DELETE FROM print_requests WHERE id = :id")
+    suspend fun deletePrintRequest(id: String): Int
+}
+
 @Database(
-    entities = [StickerEntity::class, StorageState::class, BoardEntity::class, BoardStickerEntity::class],
-    version = 3,
+    entities = [
+        StickerEntity::class,
+        StorageState::class,
+        BoardEntity::class,
+        BoardStickerEntity::class,
+        PrintRequestEntity::class
+    ],
+    version = 4,
     exportSchema = true
 )
 abstract class StickerDatabase : RoomDatabase() {
@@ -277,6 +322,9 @@ abstract class StickerDatabase : RoomDatabase() {
 
     // 보드 저장 작업을 수행할 데이터 접근 객체를 반환
     abstract fun boards(): BoardDao
+
+    // 출력 신청 저장 작업을 수행할 데이터 접근 객체를 반환
+    abstract fun printRequests(): PrintRequestDao
 
     companion object {
         @Volatile private var instance: StickerDatabase? = null
@@ -341,13 +389,42 @@ abstract class StickerDatabase : RoomDatabase() {
             }
         }
 
+        // 버전 3의 데이터를 유지하면서 출력 서비스 신청 테이블 추가
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `print_requests` (
+                        `id` TEXT NOT NULL,
+                        `targetType` TEXT NOT NULL,
+                        `boardId` TEXT NOT NULL,
+                        `boardName` TEXT NOT NULL,
+                        `stickerIdsJson` TEXT NOT NULL,
+                        `stickerCount` INTEGER NOT NULL,
+                        `finish` TEXT NOT NULL,
+                        `sizeOption` TEXT NOT NULL,
+                        `quantity` INTEGER NOT NULL,
+                        `recipientName` TEXT NOT NULL,
+                        `phone` TEXT NOT NULL,
+                        `address` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `pendingSync` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         // 앱 전체에서 하나의 데이터베이스 인스턴스를 사용
         fun get(context: Context): StickerDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 StickerDatabase::class.java,
                 "stickers.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
         }
     }
 }
