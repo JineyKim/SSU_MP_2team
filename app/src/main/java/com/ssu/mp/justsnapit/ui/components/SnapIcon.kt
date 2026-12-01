@@ -72,9 +72,18 @@ fun SnapIcon(symbol: String, color: Color, size: Int = 26) {
                     val p = Path().apply { moveTo(4f,15f); lineTo(14f,3f); lineTo(21f,9f); lineTo(11f,21f); lineTo(4f,15f); close() }
                     drawPath(p,color,style=stroke); line(7f,12f,14f,18f)
                 }
-                "↻", "↶" -> {
-                    drawArc(color, -65f, 290f, false,Offset(4f,4f),Size(16f,16f),style=stroke)
-                    line(13f,2f,17f,5f); line(17f,5f,13f,8f)
+                "↻" -> {
+                    drawArc(color, -150f, 120f, false, Offset(4.5f, 4.5f), Size(15f, 15f), style = stroke)
+                    line(18.5f, 8.25f, 18.8f, 4.8f)
+                    line(18.5f, 8.25f, 15.1f, 8.0f)
+                    drawArc(color, 30f, 120f, false, Offset(4.5f, 4.5f), Size(15f, 15f), style = stroke)
+                    line(5.5f, 15.75f, 5.2f, 19.2f)
+                    line(5.5f, 15.75f, 8.9f, 16.0f)
+                }
+                "↶" -> {
+                    drawArc(color, -145f, 275f, false, Offset(4.5f, 4.5f), Size(15f, 15f), style = stroke)
+                    line(5.8f, 7.7f, 5.5f, 4.2f)
+                    line(5.8f, 7.7f, 9.3f, 7.4f)
                 }
                 else -> for (x in listOf(5f,12f,19f)) drawCircle(color,1.6f,Offset(x,12f))
             }

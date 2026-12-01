@@ -107,7 +107,7 @@ internal fun BoardManager(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(if (selected) Color(0xFF232919) else Charcoal)
+                            .background(if (selected) Color(0xFF172833) else Charcoal)
                             .border(
                                 width = if (selected) 1.5.dp else 1.dp,
                                 color = if (selected) Lime else Color.White.copy(alpha = 0.12f),
@@ -505,7 +505,7 @@ internal fun StickerTagsDialog(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (checked) Color(0xFF232919) else Charcoal)
+                                    .background(if (checked) Color(0xFF172833) else Charcoal)
                                     .border(
                                         1.dp,
                                         if (checked) Lime else Color.White.copy(alpha = 0.12f),
