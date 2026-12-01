@@ -22,6 +22,7 @@ import com.ssu.mp.justsnapit.data.Board
 import com.ssu.mp.justsnapit.data.Sticker
 import com.ssu.mp.justsnapit.ui.components.RoundButton
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 // 현재 보드 정보, 상단 관리 버튼 및 스티커 목록을 표시
 internal fun CollectionScreen(
@@ -33,6 +34,7 @@ internal fun CollectionScreen(
     onAdd: () -> Unit,
     onToggleGrid: () -> Unit,
     onSelect: (Sticker) -> Unit,
+    onMove: (Sticker) -> Unit,
     modifier: Modifier = Modifier
 ) {
     // 상단 메뉴와 보드 스티커 영역을 세로로 배치
@@ -68,11 +70,23 @@ internal fun CollectionScreen(
                 // 스티커를 한 줄에 세 개씩 배치하고 세로로 스크롤 지원
                 grid -> LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(8.dp)) {
                     items(stickers, key = { it.id }) { item ->
-                        Image(item.bitmap.asImageBitmap(), item.title, Modifier.padding(8.dp).aspectRatio(1f)
-                            .clip(RoundedCornerShape(20.dp)).background(Charcoal).clickable { onSelect(item) }.padding(8.dp))
+                        Image(
+                            item.bitmap.asImageBitmap(),
+                            item.title,
+                            Modifier
+                                .padding(8.dp)
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Charcoal)
+                                .combinedClickable(
+                                    onClick = { onSelect(item) },
+                                    onLongClick = { onMove(item) }
+                                )
+                                .padding(8.dp)
+                        )
                     }
                 }
-                else -> key(board?.id) { StickerJar(stickers, onSelect) }
+                else -> key(board?.id) { StickerJar(stickers, onSelect, onMove) }
             }
             // 보드가 비어 있으면 안내 문구와 첫 스티커 추가 버튼을 중앙에 세로로 배치
             if (stickers.isEmpty() && loaded) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {

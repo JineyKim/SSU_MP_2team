@@ -6,7 +6,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 const val HOME_BOARD_ID = "home"
-const val HOME_BOARD_NAME = "home"
+const val HOME_BOARD_NAME = "Home"
 
 @Entity(tableName = "stickers")
 data class StickerEntity(
@@ -93,6 +93,10 @@ interface BoardDao {
     @Query("SELECT COUNT(*) FROM boards WHERE id = :id")
     suspend fun countBoard(id: String): Int
 
+    // 삭제되지 않은 지정 보드의 존재 여부를 확인
+    @Query("SELECT COUNT(*) FROM boards WHERE id = :id AND deleted = 0")
+    suspend fun countActiveBoard(id: String): Int
+
     // 새 보드를 추가하고 중복 식별자는 오류로 처리
     @Insert
     suspend fun insertBoard(board: BoardEntity)
@@ -101,8 +105,12 @@ interface BoardDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun ensureBoard(board: BoardEntity)
 
-    // 보드 이름과 수정 시각을 변경
-    @Query("UPDATE boards SET name = :name, updatedAt = :now, pendingSync = 1 WHERE id = :id AND deleted = 0")
+    // 기본 보드 이름을 표준 이름으로 보정
+    @Query("UPDATE boards SET name = :name WHERE id = :id AND isDefault = 1 AND name != :name")
+    suspend fun normalizeDefaultBoardName(id: String, name: String)
+
+    // 기본 보드를 제외한 보드의 이름과 수정 시각을 변경
+    @Query("UPDATE boards SET name = :name, updatedAt = :now, pendingSync = 1 WHERE id = :id AND isDefault = 0 AND deleted = 0")
     suspend fun renameBoard(id: String, name: String, now: Long): Int
 
     // 기본 보드를 제외한 보드를 삭제 상태로 표시
@@ -116,6 +124,40 @@ interface BoardDao {
     // 여러 보드와 스티커 연결을 일괄 저장
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBoardStickers(links: List<BoardStickerEntity>)
+
+    // 특정 보드에서 지정 스티커 연결만 제거
+    @Query("DELETE FROM board_stickers WHERE boardId = :boardId AND stickerId = :stickerId")
+    suspend fun deleteBoardSticker(boardId: String, stickerId: String)
+
+    // 지정한 보드에 속한 삭제되지 않은 스티커 개수를 조회
+    @Query(
+        """
+        SELECT COUNT(*) FROM board_stickers bs
+        INNER JOIN stickers s ON s.id = bs.stickerId
+        WHERE bs.boardId = :boardId AND s.deleted = 0
+        """
+    )
+    suspend fun countStickersInBoard(boardId: String): Int
+
+    // 지정한 보드에 속한 삭제되지 않은 스티커 식별자 목록을 조회
+    @Query(
+        """
+        SELECT bs.stickerId FROM board_stickers bs
+        INNER JOIN stickers s ON s.id = bs.stickerId
+        WHERE bs.boardId = :boardId AND s.deleted = 0
+        """
+    )
+    suspend fun loadStickerIdsInBoard(boardId: String): List<String>
+
+    // 특정 스티커가 연결된 삭제되지 않은 보드 개수를 조회
+    @Query(
+        """
+        SELECT COUNT(*) FROM board_stickers bs
+        INNER JOIN boards b ON b.id = bs.boardId
+        WHERE bs.stickerId = :stickerId AND b.deleted = 0
+        """
+    )
+    suspend fun countBoardsForSticker(stickerId: String): Int
 
     // 특정 보드의 스티커 연결을 모두 제거
     @Query("DELETE FROM board_stickers WHERE boardId = :boardId")
