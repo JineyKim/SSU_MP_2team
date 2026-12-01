@@ -1,5 +1,6 @@
 package com.ssu.mp.justsnapit.ui.collection
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,26 +21,39 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.ssu.mp.justsnapit.data.Board
 import com.ssu.mp.justsnapit.data.Sticker
+import com.ssu.mp.justsnapit.data.StickerPlacement
+import com.ssu.mp.justsnapit.ui.board.BoardBackgroundLayer
+import com.ssu.mp.justsnapit.ui.board.isLightBoardBackground
 import com.ssu.mp.justsnapit.ui.components.RoundButton
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-// 현재 보드 정보, 상단 관리 버튼 및 스티커 목록을 표시
+// 현재 보드 배경, 상단 관리·핀·보기·추가 버튼 및 스티커 목록을 표시
 internal fun CollectionScreen(
     board: Board?,
+    boardBackgroundBitmap: Bitmap?,
     stickers: List<Sticker>,
+    pinMode: Boolean,
+    selectedPinnedId: String?,
     grid: Boolean,
     loaded: Boolean,
     onManageBoards: () -> Unit,
+    onTogglePinMode: () -> Unit,
     onAdd: () -> Unit,
     onToggleGrid: () -> Unit,
     onSelect: (Sticker) -> Unit,
-    onMove: (Sticker) -> Unit,
+    onEditTags: (Sticker) -> Unit,
+    onTogglePin: (Sticker, Float, Float) -> Unit,
+    onSelectPinned: (String?) -> Unit,
+    onPlacementChange: (Sticker, StickerPlacement, Boolean) -> Unit,
+    onBringToFront: (Sticker) -> Unit,
+    onSendToBack: (Sticker) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lightBackground = isLightBoardBackground(board, boardBackgroundBitmap != null)
     // 상단 메뉴와 보드 스티커 영역을 세로로 배치
     Column(modifier) {
-        // 상단에 앱 이름·현재 보드 이름과 보드 관리·보기 전환·추가 버튼을 가로로 배치
+        // 상단에 앱 이름·현재 보드 이름과 보드 관리·핀·보기 전환·추가 버튼을 가로로 배치
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             // 앱 이름과 현재 보드 이름을 세로로 표시하고 버튼을 제외한 가로 공간을 차지
             Column(Modifier.weight(1f).clickable { onManageBoards() }) {
@@ -47,7 +61,7 @@ internal fun CollectionScreen(
                 Text("Snap It!", color = Lime, fontSize = 29.sp, fontWeight = FontWeight.Black)
                 board?.let {
                     Text(
-                        it.name,
+                        if (it.isDefault) it.name else "#${it.name}",
                         color = Color.LightGray,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -56,16 +70,29 @@ internal fun CollectionScreen(
                     )
                 }
             }
-            RoundButton("▤", "보드 관리", onClick = onManageBoards)
+            RoundButton("▤", "보드 관리", size = 40, onClick = onManageBoards)
             // 상단 원형 버튼 사이의 간격을 확보
-            Spacer(Modifier.width(7.dp))
-            RoundButton(if (grid) "◉" else "⊞", "보기 전환", onClick = { onToggleGrid() })
+            Spacer(Modifier.width(6.dp))
+            RoundButton("📍", "핀 고정", size = 40, accent = pinMode, onClick = onTogglePinMode)
+            // 핀 버튼과 보기 전환 버튼 사이에 간격 추가
+            Spacer(Modifier.width(6.dp))
+            RoundButton(if (grid) "◉" else "⊞", "보기 전환", size = 40, onClick = { onToggleGrid() })
             // 보기 전환 버튼과 사진 추가 버튼 사이에 간격 추가
-            Spacer(Modifier.width(7.dp))
-            RoundButton("+", "사진 추가", onClick = { onAdd() })
+            Spacer(Modifier.width(6.dp))
+            RoundButton("+", "사진 추가", size = 40, onClick = { onAdd() })
         }
-        // 상단과 하단 메뉴 사이의 남은 공간에 본문을 표시하고 빈 보드 안내를 겹쳐 표시
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // 보드 배경 위에 스티커 본문과 빈 보드 안내를 겹쳐 표시
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+        ) {
+            BoardBackgroundLayer(
+                board = board,
+                photoBitmap = boardBackgroundBitmap,
+                modifier = Modifier.fillMaxSize()
+            )
             when {
                 // 스티커를 한 줄에 세 개씩 배치하고 세로로 스크롤 지원
                 grid -> LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(8.dp)) {
@@ -77,24 +104,49 @@ internal fun CollectionScreen(
                                 .padding(8.dp)
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Charcoal)
+                                .background(Charcoal.copy(alpha = 0.85f))
                                 .combinedClickable(
                                     onClick = { onSelect(item) },
-                                    onLongClick = { onMove(item) }
+                                    onLongClick = { onEditTags(item) }
                                 )
                                 .padding(8.dp)
                         )
                     }
                 }
-                else -> key(board?.id) { StickerJar(stickers, onSelect, onMove) }
+                else -> key(board?.id) {
+                    StickerJar(
+                        stickers = stickers,
+                        pinMode = pinMode,
+                        selectedPinnedId = selectedPinnedId,
+                        onSelect = onSelect,
+                        onEditTags = onEditTags,
+                        onTogglePin = onTogglePin,
+                        onSelectPinned = onSelectPinned,
+                        onPlacementChange = onPlacementChange,
+                        onBringToFront = onBringToFront,
+                        onSendToBack = onSendToBack,
+                        onExitPinMode = onTogglePinMode
+                    )
+                }
             }
             // 보드가 비어 있으면 안내 문구와 첫 스티커 추가 버튼을 중앙에 세로로 배치
             if (stickers.isEmpty() && loaded) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Your little collection", color = Lime, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Your little collection",
+                    color = if (lightBackground) Charcoal else Lime,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold
+                )
                 // 제목과 설명 사이에 세로 여백 추가
                 Spacer(Modifier.height(10.dp))
-                Text("좋아하는 순간을 쏙 담아보세요", color = Color.Gray, fontSize = 13.sp)
-                TextButton(onClick = { onAdd() }) { Text("첫 스티커 만들기 +") }
+                Text(
+                    "좋아하는 순간을 쏙 담아보세요",
+                    color = if (lightBackground) Color(0xFF555555) else Color.Gray,
+                    fontSize = 13.sp
+                )
+                TextButton(onClick = { onAdd() }) {
+                    Text("첫 스티커 만들기 +", color = if (lightBackground) Charcoal else Lime)
+                }
             }
         }
     }

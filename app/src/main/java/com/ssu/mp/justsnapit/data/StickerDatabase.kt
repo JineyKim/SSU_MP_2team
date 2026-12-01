@@ -7,6 +7,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 const val HOME_BOARD_ID = "home"
 const val HOME_BOARD_NAME = "Home"
+const val BG_TYPE_PRESET = "preset"
+const val BG_TYPE_IMAGE = "image"
+const val BG_PRESET_BLACK = "black"
+const val BG_PRESET_DEFAULT = "cream_dot"
 
 @Entity(tableName = "stickers")
 data class StickerEntity(
@@ -30,6 +34,8 @@ data class BoardEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val isDefault: Boolean = false,
+    val backgroundType: String = BG_TYPE_PRESET,
+    val backgroundValue: String = BG_PRESET_DEFAULT,
     val pendingSync: Boolean = true,
     val deleted: Boolean = false
 )
@@ -41,7 +47,25 @@ data class BoardEntity(
 data class BoardStickerEntity(
     val boardId: String,
     val stickerId: String,
-    val addedAt: Long
+    val addedAt: Long,
+    val updatedAt: Long = addedAt,
+    val pendingSync: Boolean = true,
+    val fixed: Boolean = false,
+    val posX: Float = 0.5f,
+    val posY: Float = 0.5f,
+    val scale: Float = 1f,
+    val rotation: Float = 0f,
+    val zIndex: Int = 0
+)
+
+data class BoardStickerRow(
+    @Embedded val sticker: StickerEntity,
+    val fixed: Boolean,
+    val posX: Float,
+    val posY: Float,
+    val scale: Float,
+    val rotation: Float,
+    val zIndex: Int
 )
 
 @Dao
@@ -93,6 +117,14 @@ interface BoardDao {
     @Query("SELECT COUNT(*) FROM boards WHERE id = :id")
     suspend fun countBoard(id: String): Int
 
+    // 지정한 식별자의 삭제되지 않은 보드를 조회
+    @Query("SELECT * FROM boards WHERE id = :id AND deleted = 0 LIMIT 1")
+    suspend fun findBoardById(id: String): BoardEntity?
+
+    // 이름이 같은 삭제되지 않은 보드를 대소문자 구분 없이 조회
+    @Query("SELECT * FROM boards WHERE deleted = 0 AND LOWER(name) = LOWER(:name) LIMIT 1")
+    suspend fun findBoardByName(name: String): BoardEntity?
+
     // 삭제되지 않은 지정 보드의 존재 여부를 확인
     @Query("SELECT COUNT(*) FROM boards WHERE id = :id AND deleted = 0")
     suspend fun countActiveBoard(id: String): Int
@@ -113,6 +145,10 @@ interface BoardDao {
     @Query("UPDATE boards SET name = :name, updatedAt = :now, pendingSync = 1 WHERE id = :id AND isDefault = 0 AND deleted = 0")
     suspend fun renameBoard(id: String, name: String, now: Long): Int
 
+    // 보드의 배경 설정과 수정 시각을 변경
+    @Query("UPDATE boards SET backgroundType = :backgroundType, backgroundValue = :backgroundValue, updatedAt = :now, pendingSync = 1 WHERE id = :id AND deleted = 0")
+    suspend fun updateBackground(id: String, backgroundType: String, backgroundValue: String, now: Long): Int
+
     // 기본 보드를 제외한 보드를 삭제 상태로 표시
     @Query("UPDATE boards SET deleted = 1, updatedAt = :now, pendingSync = 1 WHERE id = :id AND isDefault = 0 AND deleted = 0")
     suspend fun markBoardDeleted(id: String, now: Long): Int
@@ -125,19 +161,69 @@ interface BoardDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBoardStickers(links: List<BoardStickerEntity>)
 
+    // 지정한 보드에 배치된 스티커의 고정 상태와 좌표·크기·회전·순서를 갱신
+    @Query(
+        """
+        UPDATE board_stickers
+        SET fixed = :fixed, posX = :posX, posY = :posY, scale = :scale, rotation = :rotation, zIndex = :zIndex, updatedAt = :now, pendingSync = 1
+        WHERE boardId = :boardId AND stickerId = :stickerId
+        """
+    )
+    suspend fun updatePlacement(
+        boardId: String,
+        stickerId: String,
+        fixed: Boolean,
+        posX: Float,
+        posY: Float,
+        scale: Float,
+        rotation: Float,
+        zIndex: Int,
+        now: Long
+    ): Int
+
     // 특정 보드에서 지정 스티커 연결만 제거
     @Query("DELETE FROM board_stickers WHERE boardId = :boardId AND stickerId = :stickerId")
     suspend fun deleteBoardSticker(boardId: String, stickerId: String)
 
-    // 지정한 보드에 속한 삭제되지 않은 스티커 개수를 조회
+    // 지정한 스티커에 연결된 삭제되지 않은 보드 식별자 목록을 조회
+    @Query(
+        """
+        SELECT bs.boardId FROM board_stickers bs
+        INNER JOIN boards b ON b.id = bs.boardId
+        WHERE bs.stickerId = :stickerId AND b.deleted = 0
+        """
+    )
+    suspend fun loadBoardIdsForSticker(stickerId: String): List<String>
+
+    // 지정한 보드에만 유일하게 태그된 스티커 개수를 조회
     @Query(
         """
         SELECT COUNT(*) FROM board_stickers bs
         INNER JOIN stickers s ON s.id = bs.stickerId
         WHERE bs.boardId = :boardId AND s.deleted = 0
+        AND (
+            SELECT COUNT(*) FROM board_stickers bs2
+            INNER JOIN boards b2 ON b2.id = bs2.boardId
+            WHERE bs2.stickerId = bs.stickerId AND b2.deleted = 0 AND b2.isDefault = 0
+        ) = 1
         """
     )
-    suspend fun countStickersInBoard(boardId: String): Int
+    suspend fun countExclusiveStickersInBoard(boardId: String): Int
+
+    // 지정한 보드 외에 다른 태그도 함께 가진 스티커 개수를 조회
+    @Query(
+        """
+        SELECT COUNT(*) FROM board_stickers bs
+        INNER JOIN stickers s ON s.id = bs.stickerId
+        WHERE bs.boardId = :boardId AND s.deleted = 0
+        AND (
+            SELECT COUNT(*) FROM board_stickers bs2
+            INNER JOIN boards b2 ON b2.id = bs2.boardId
+            WHERE bs2.stickerId = bs.stickerId AND b2.deleted = 0 AND b2.isDefault = 0
+        ) > 1
+        """
+    )
+    suspend fun countSharedStickersInBoard(boardId: String): Int
 
     // 지정한 보드에 속한 삭제되지 않은 스티커 식별자 목록을 조회
     @Query(
@@ -149,15 +235,15 @@ interface BoardDao {
     )
     suspend fun loadStickerIdsInBoard(boardId: String): List<String>
 
-    // 특정 스티커가 연결된 삭제되지 않은 보드 개수를 조회
+    // 특정 스티커가 연결된 삭제되지 않은 태그 보드 개수를 조회
     @Query(
         """
         SELECT COUNT(*) FROM board_stickers bs
         INNER JOIN boards b ON b.id = bs.boardId
-        WHERE bs.stickerId = :stickerId AND b.deleted = 0
+        WHERE bs.stickerId = :stickerId AND b.deleted = 0 AND b.isDefault = 0
         """
     )
-    suspend fun countBoardsForSticker(stickerId: String): Int
+    suspend fun countTagBoardsForSticker(stickerId: String): Int
 
     // 특정 보드의 스티커 연결을 모두 제거
     @Query("DELETE FROM board_stickers WHERE boardId = :boardId")
@@ -167,21 +253,22 @@ interface BoardDao {
     @Query("DELETE FROM board_stickers WHERE stickerId = :stickerId")
     suspend fun deleteStickerFromBoards(stickerId: String)
 
-    // 지정한 보드에 속한 삭제되지 않은 스티커를 조회
+    // 지정한 보드에 속한 삭제되지 않은 스티커와 배치 정보를 조회
     @Query(
         """
-        SELECT s.* FROM stickers s
+        SELECT s.*, bs.fixed, bs.posX, bs.posY, bs.scale, bs.rotation, bs.zIndex
+        FROM stickers s
         INNER JOIN board_stickers bs ON s.id = bs.stickerId
         WHERE bs.boardId = :boardId AND s.deleted = 0
-        ORDER BY bs.addedAt, s.createdAt, s.id
+        ORDER BY bs.zIndex ASC, bs.addedAt ASC, s.createdAt ASC, s.id ASC
         """
     )
-    suspend fun loadStickersForBoard(boardId: String): List<StickerEntity>
+    suspend fun loadStickersForBoard(boardId: String): List<BoardStickerRow>
 }
 
 @Database(
     entities = [StickerEntity::class, StorageState::class, BoardEntity::class, BoardStickerEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class StickerDatabase : RoomDatabase() {
@@ -237,13 +324,30 @@ abstract class StickerDatabase : RoomDatabase() {
             }
         }
 
+        // 버전 2의 보드와 스티커 데이터를 유지하면서 보드 배경과 스티커 고정 배치·동기화 필드 추가
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `boards` ADD COLUMN `backgroundType` TEXT NOT NULL DEFAULT '$BG_TYPE_PRESET'")
+                db.execSQL("ALTER TABLE `boards` ADD COLUMN `backgroundValue` TEXT NOT NULL DEFAULT '$BG_PRESET_DEFAULT'")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `pendingSync` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `fixed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `posX` REAL NOT NULL DEFAULT 0.5")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `posY` REAL NOT NULL DEFAULT 0.5")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `scale` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `rotation` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `board_stickers` ADD COLUMN `zIndex` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `board_stickers` SET `updatedAt` = `addedAt` WHERE `updatedAt` = 0")
+            }
+        }
+
         // 앱 전체에서 하나의 데이터베이스 인스턴스를 사용
         fun get(context: Context): StickerDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 StickerDatabase::class.java,
                 "stickers.db"
-            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
         }
     }
 }

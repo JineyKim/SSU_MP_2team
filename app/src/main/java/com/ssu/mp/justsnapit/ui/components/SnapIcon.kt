@@ -31,6 +31,15 @@ fun SnapIcon(symbol: String, color: Color, size: Int = 26) {
                     line(3f, 10f, 21f, 10f)
                     line(10f, 10f, 10f, 20f)
                 }
+                "📍" -> {
+                    line(8f, 4f, 16f, 4f)
+                    line(9.5f, 4f, 9.5f, 11f)
+                    line(14.5f, 4f, 14.5f, 11f)
+                    line(6.5f, 13.5f, 17.5f, 13.5f)
+                    line(9.5f, 11f, 6.5f, 13.5f)
+                    line(14.5f, 11f, 17.5f, 13.5f)
+                    line(12f, 13.5f, 12f, 21f)
+                }
                 "•••" -> for (x in listOf(5f,12f,19f)) drawCircle(color,1.6f,Offset(x,12f))
                 "⊞", "◉" -> for (x in listOf(3f,14f)) for (y in listOf(3f,14f))
                     drawRoundRect(color,Offset(x,y),Size(7f,7f),CornerRadius(1.5f),style=stroke)

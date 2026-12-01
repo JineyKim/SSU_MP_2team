@@ -3,6 +3,7 @@ package com.ssu.mp.justsnapit
 import com.ssu.mp.justsnapit.data.Board
 import com.ssu.mp.justsnapit.data.HOME_BOARD_ID
 import com.ssu.mp.justsnapit.data.Sticker
+import com.ssu.mp.justsnapit.data.StickerPlacement
 import com.ssu.mp.justsnapit.data.StickerStore
 import com.ssu.mp.justsnapit.data.cutOut
 import com.ssu.mp.justsnapit.data.outlined
@@ -25,8 +26,9 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ssu.mp.justsnapit.ui.board.BoardBackgroundDialog
 import com.ssu.mp.justsnapit.ui.board.BoardManager
-import com.ssu.mp.justsnapit.ui.board.MoveStickerDialog
+import com.ssu.mp.justsnapit.ui.board.StickerTagsDialog
 import com.ssu.mp.justsnapit.ui.camera.CameraScreen
 import com.ssu.mp.justsnapit.ui.collection.CollectionScreen
 import com.ssu.mp.justsnapit.ui.collection.StickerDetail
@@ -38,7 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-// 앱 상태를 관리하고 카메라, 보드, 편집, 보드 관리 및 상세 화면을 표시
+// 앱 상태를 관리하고 카메라, 보드, 편집, 보드 관리, 태그 편집 및 상세 화면을 표시
 fun SnapApp() {
     val context = LocalContext.current
     val store = remember { StickerStore(context) }
@@ -46,11 +48,18 @@ fun SnapApp() {
     var boards by remember { mutableStateOf(emptyList<Board>()) }
     var activeBoardId by rememberSaveable { mutableStateOf(HOME_BOARD_ID) }
     var stickers by remember { mutableStateOf(emptyList<Sticker>()) }
+    var boardBackgroundBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var managingBoards by rememberSaveable { mutableStateOf(false) }
+    var backgroundEditingBoardId by remember { mutableStateOf<String?>(null) }
+    var backgroundSaving by remember { mutableStateOf(false) }
+    var backgroundError by remember { mutableStateOf<String?>(null) }
+    var pinMode by rememberSaveable { mutableStateOf(false) }
+    var selectedPinnedId by remember { mutableStateOf<String?>(null) }
     var camera by rememberSaveable { mutableStateOf(false) }
     var grid by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Sticker?>(null) }
-    var moving by remember { mutableStateOf<Sticker?>(null) }
+    var tagEditingSticker by remember { mutableStateOf<Sticker?>(null) }
+    var tagEditingInitialIds by remember { mutableStateOf<Set<String>?>(null) }
     var editing by remember { mutableStateOf<Bitmap?>(null) }
     var original by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -60,6 +69,10 @@ fun SnapApp() {
     val currentBoard = remember(boards, activeBoardId) {
         boards.firstOrNull { it.id == activeBoardId } ?: boards.firstOrNull()
     }
+    val backgroundEditingBoard = remember(boards, backgroundEditingBoardId) {
+        boards.firstOrNull { it.id == backgroundEditingBoardId }
+    }
+    val tagBoards = remember(boards) { boards.filter { !it.isDefault } }
 
     LaunchedEffect(Unit) {
         runCatching { store.loadWorkspace() }
@@ -71,6 +84,11 @@ fun SnapApp() {
             .onFailure { error = "보드를 읽지 못했어요." }
         loaded = true
     }
+
+    LaunchedEffect(currentBoard?.id, currentBoard?.backgroundType, currentBoard?.backgroundValue) {
+        boardBackgroundBitmap = runCatching { store.loadBoardBackgroundBitmap(currentBoard) }.getOrNull()
+    }
+
     // 사진의 배경을 제거하고 결과를 편집 화면에 전달
     fun process(bitmap: Bitmap) {
         scope.launch {
@@ -89,6 +107,21 @@ fun SnapApp() {
             try { process(store.decode(uri)) } catch (e: Exception) { busy = false; error = "사진을 열지 못했어요." }
         }
     }
+    val backgroundPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val targetId = backgroundEditingBoardId ?: return@rememberLauncherForActivityResult
+        if (uri != null) scope.launch {
+            backgroundSaving = true
+            backgroundError = null
+            try {
+                boards = store.updateBoardImageBackground(targetId, uri)
+                backgroundEditingBoardId = null
+            } catch (e: Exception) {
+                backgroundError = e.message ?: "배경 사진을 적용하지 못했어요."
+            } finally {
+                backgroundSaving = false
+            }
+        }
+    }
     // 처리 중이 아닐 때 시스템 사진 선택 화면 열기
     fun pick() { if (!busy) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
@@ -104,7 +137,8 @@ fun SnapApp() {
                 stickers = store.openBoard(board.id)
                 activeBoardId = board.id
                 selected = null
-                moving = null
+                pinMode = false
+                selectedPinnedId = null
                 managingBoards = false
             } catch (e: Exception) {
                 error = "보드를 열지 못했어요."
@@ -114,9 +148,77 @@ fun SnapApp() {
         }
     }
 
-    BackHandler(moving != null || selected != null || managingBoards || editing != null || camera || grid) {
+    // 스티커의 고정 배치 상태를 메모리와 데이터베이스에 반영
+    fun applyPlacement(sticker: Sticker, placement: StickerPlacement, persist: Boolean) {
+        stickers = stickers.map { if (it.id == sticker.id) it.copy(placement = placement) else it }
+        if (selected?.id == sticker.id) selected = selected?.copy(placement = placement)
+        if (persist) {
+            val boardId = activeBoardId
+            scope.launch {
+                runCatching { store.savePlacement(boardId, sticker.id, placement) }
+                    .onFailure { error = "스티커 배치를 저장하지 못했어요." }
+            }
+        }
+    }
+
+    // 지정한 스티커의 겹침 순서를 현재 보드의 가장 앞으로 이동
+    fun bringToFront(sticker: Sticker) {
+        val maxZ = stickers.maxOfOrNull { it.placement.zIndex } ?: 0
+        applyPlacement(sticker, sticker.placement.copy(zIndex = maxZ + 1), persist = true)
+    }
+
+    // 지정한 스티커의 겹침 순서를 현재 보드의 가장 뒤로 이동
+    fun sendToBack(sticker: Sticker) {
+        val minZ = stickers.minOfOrNull { it.placement.zIndex } ?: 0
+        applyPlacement(sticker, sticker.placement.copy(zIndex = minZ - 1), persist = true)
+    }
+
+    // 핀 모드에서 스티커의 핀 고정 상태를 전환하고 현재 위치를 저장
+    fun toggleStickerPin(sticker: Sticker, relX: Float, relY: Float) {
+        val nextFixed = !sticker.placement.fixed
+        val nextZ = if (nextFixed) (stickers.maxOfOrNull { it.placement.zIndex } ?: 0) + 1 else 0
+        val nextPlacement = if (nextFixed) {
+            sticker.placement.copy(
+                fixed = true,
+                x = relX,
+                y = relY,
+                zIndex = nextZ
+            )
+        } else {
+            StickerPlacement(fixed = false)
+        }
+        applyPlacement(sticker, nextPlacement, persist = true)
+        selectedPinnedId = if (nextFixed) sticker.id else if (selectedPinnedId == sticker.id) null else selectedPinnedId
+    }
+
+    // 선택한 스티커의 태그 편집 대화상자를 열기
+    fun openTagEditor(sticker: Sticker) {
+        tagEditingSticker = sticker
+        tagEditingInitialIds = null
+        scope.launch {
+            runCatching { store.loadStickerTagIds(sticker.id) }
+                .onSuccess { tagEditingInitialIds = it }
+                .onFailure {
+                    tagEditingSticker = null
+                    error = "태그 정보를 읽지 못했어요."
+                }
+        }
+    }
+
+    BackHandler(
+        backgroundEditingBoardId != null ||
+            tagEditingSticker != null ||
+            pinMode ||
+            selected != null ||
+            managingBoards ||
+            editing != null ||
+            camera ||
+            grid
+    ) {
         when {
-            moving != null -> moving = null
+            backgroundEditingBoardId != null -> if (!backgroundSaving) backgroundEditingBoardId = null
+            tagEditingSticker != null -> { tagEditingSticker = null; tagEditingInitialIds = null }
+            pinMode -> { pinMode = false; selectedPinnedId = null }
             selected != null -> selected = null
             managingBoards -> managingBoards = false
             editing != null -> { editing = null; original = null }
@@ -142,14 +244,40 @@ fun SnapApp() {
                     } else {
                         CollectionScreen(
                             board = currentBoard,
+                            boardBackgroundBitmap = boardBackgroundBitmap,
                             stickers = stickers,
+                            pinMode = pinMode,
+                            selectedPinnedId = selectedPinnedId,
                             grid = grid,
                             loaded = loaded,
-                            onManageBoards = { managingBoards = true },
+                            onManageBoards = {
+                                pinMode = false
+                                selectedPinnedId = null
+                                managingBoards = true
+                            },
+                            onTogglePinMode = {
+                                if (pinMode) {
+                                    pinMode = false
+                                    selectedPinnedId = null
+                                } else {
+                                    grid = false
+                                    pinMode = true
+                                    selectedPinnedId = null
+                                }
+                            },
                             onAdd = ::pick,
-                            onToggleGrid = { grid = !grid },
+                            onToggleGrid = {
+                                pinMode = false
+                                selectedPinnedId = null
+                                grid = !grid
+                            },
                             onSelect = { selected = it },
-                            onMove = { moving = it },
+                            onEditTags = ::openTagEditor,
+                            onTogglePin = ::toggleStickerPin,
+                            onSelectPinned = { selectedPinnedId = it },
+                            onPlacementChange = ::applyPlacement,
+                            onBringToFront = ::bringToFront,
+                            onSendToBack = ::sendToBack,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -157,7 +285,7 @@ fun SnapApp() {
                 // 화면 아래 중앙에 카메라와 수집함 전환 버튼을 나란히 배치
                 Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp, bottom = 14.dp)
                     .border(2.dp, Lime, CircleShape).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ModeButton("▣", "카메라", camera) { camera = true }
+                    ModeButton("▣", "카메라", camera) { pinMode = false; selectedPinnedId = null; camera = true }
                     ModeButton("☺", "수집함", !camera) { camera = false }
                 }
             } else {
@@ -181,17 +309,23 @@ fun SnapApp() {
                 activeBoardId = activeBoardId,
                 onSelect = ::switchBoard,
                 onCreate = { name ->
-                    val (updatedBoards, created) = store.createBoard(name)
+                    val (updatedBoards, created) = store.createBoard(name, switchToBoard = true)
                     boards = updatedBoards
                     activeBoardId = created.id
                     stickers = emptyList()
                     selected = null
+                    pinMode = false
+                    selectedPinnedId = null
                 },
                 onRename = { board, name ->
                     boards = store.renameBoard(board.id, name)
                 },
-                onCountStickers = { board ->
-                    store.countBoardStickers(board.id)
+                onEditBackground = { board ->
+                    backgroundError = null
+                    backgroundEditingBoardId = board.id
+                },
+                onInspectDelete = { board ->
+                    store.inspectBoardDelete(board.id)
                 },
                 onDelete = { board, action ->
                     val snapshot = store.deleteBoard(board.id, activeBoardId, action)
@@ -199,23 +333,64 @@ fun SnapApp() {
                     activeBoardId = snapshot.activeBoardId
                     stickers = snapshot.stickers
                     selected = null
-                    moving = null
+                    pinMode = false
+                    selectedPinnedId = null
                 },
                 onClose = { managingBoards = false }
             )
         }
-        moving?.let { target ->
-            MoveStickerDialog(
-                stickerTitle = target.title,
-                boards = boards,
-                activeBoardId = activeBoardId,
-                onMove = { destination ->
-                    store.moveSticker(target.id, activeBoardId, destination.id)
-                    stickers = stickers.filterNot { it.id == target.id }
-                    if (selected?.id == target.id) selected = null
-                    moving = null
+        backgroundEditingBoard?.let { targetBoard ->
+            BoardBackgroundDialog(
+                board = targetBoard,
+                saving = backgroundSaving,
+                error = backgroundError,
+                onSelectPreset = { presetKey ->
+                    scope.launch {
+                        backgroundSaving = true
+                        backgroundError = null
+                        try {
+                            boards = store.updateBoardPresetBackground(targetBoard.id, presetKey)
+                            backgroundEditingBoardId = null
+                        } catch (e: Exception) {
+                            backgroundError = e.message ?: "배경을 변경하지 못했어요."
+                        } finally {
+                            backgroundSaving = false
+                        }
+                    }
                 },
-                onDismiss = { moving = null }
+                onPickPhoto = {
+                    if (!backgroundSaving) {
+                        backgroundPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                },
+                onDismiss = { if (!backgroundSaving) backgroundEditingBoardId = null }
+            )
+        }
+        val tagTarget = tagEditingSticker
+        val tagInitialIds = tagEditingInitialIds
+        if (tagTarget != null && tagInitialIds != null) {
+            StickerTagsDialog(
+                stickerTitle = tagTarget.title,
+                tagBoards = tagBoards,
+                initialTagIds = tagInitialIds,
+                onCreateTagBoard = { name ->
+                    val (updatedBoards, created) = store.createBoard(name, switchToBoard = false)
+                    boards = updatedBoards
+                    created
+                },
+                onSaveTags = { chosenIds ->
+                    stickers = store.updateStickerTags(tagTarget.id, chosenIds, activeBoardId)
+                    if (stickers.none { it.id == tagTarget.id }) {
+                        if (selected?.id == tagTarget.id) selected = null
+                        if (selectedPinnedId == tagTarget.id) selectedPinnedId = null
+                    }
+                },
+                onDismiss = {
+                    tagEditingSticker = null
+                    tagEditingInitialIds = null
+                }
             )
         }
         selected?.let { item ->
@@ -232,6 +407,7 @@ fun SnapApp() {
                         try {
                             store.delete(item)
                             stickers = stickers.filterNot { it.id == item.id }
+                            if (selectedPinnedId == item.id) selectedPinnedId = null
                             selected = null
                         } catch (e: Exception) {
                             error = "삭제하지 못했어요."
