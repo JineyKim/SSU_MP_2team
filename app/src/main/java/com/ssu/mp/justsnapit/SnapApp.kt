@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ssu.mp.justsnapit.ui.board.BoardManager
+import com.ssu.mp.justsnapit.ui.board.MoveStickerDialog
 import com.ssu.mp.justsnapit.ui.camera.CameraScreen
 import com.ssu.mp.justsnapit.ui.collection.CollectionScreen
 import com.ssu.mp.justsnapit.ui.collection.StickerDetail
@@ -49,6 +50,7 @@ fun SnapApp() {
     var camera by rememberSaveable { mutableStateOf(false) }
     var grid by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Sticker?>(null) }
+    var moving by remember { mutableStateOf<Sticker?>(null) }
     var editing by remember { mutableStateOf<Bitmap?>(null) }
     var original by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -102,6 +104,7 @@ fun SnapApp() {
                 stickers = store.openBoard(board.id)
                 activeBoardId = board.id
                 selected = null
+                moving = null
                 managingBoards = false
             } catch (e: Exception) {
                 error = "보드를 열지 못했어요."
@@ -111,8 +114,9 @@ fun SnapApp() {
         }
     }
 
-    BackHandler(selected != null || managingBoards || editing != null || camera || grid) {
+    BackHandler(moving != null || selected != null || managingBoards || editing != null || camera || grid) {
         when {
+            moving != null -> moving = null
             selected != null -> selected = null
             managingBoards -> managingBoards = false
             editing != null -> { editing = null; original = null }
@@ -145,6 +149,7 @@ fun SnapApp() {
                             onAdd = ::pick,
                             onToggleGrid = { grid = !grid },
                             onSelect = { selected = it },
+                            onMove = { moving = it },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -185,14 +190,32 @@ fun SnapApp() {
                 onRename = { board, name ->
                     boards = store.renameBoard(board.id, name)
                 },
-                onDelete = { board ->
-                    val snapshot = store.deleteBoard(board.id, activeBoardId)
+                onCountStickers = { board ->
+                    store.countBoardStickers(board.id)
+                },
+                onDelete = { board, action ->
+                    val snapshot = store.deleteBoard(board.id, activeBoardId, action)
                     boards = snapshot.boards
                     activeBoardId = snapshot.activeBoardId
                     stickers = snapshot.stickers
                     selected = null
+                    moving = null
                 },
                 onClose = { managingBoards = false }
+            )
+        }
+        moving?.let { target ->
+            MoveStickerDialog(
+                stickerTitle = target.title,
+                boards = boards,
+                activeBoardId = activeBoardId,
+                onMove = { destination ->
+                    store.moveSticker(target.id, activeBoardId, destination.id)
+                    stickers = stickers.filterNot { it.id == target.id }
+                    if (selected?.id == target.id) selected = null
+                    moving = null
+                },
+                onDismiss = { moving = null }
             )
         }
         selected?.let { item ->

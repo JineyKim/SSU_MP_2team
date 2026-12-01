@@ -37,6 +37,11 @@ data class Board(val id: String, val name: String, val created: Long, val isDefa
 
 data class BoardSnapshot(val boards: List<Board>, val activeBoardId: String, val stickers: List<Sticker>)
 
+sealed interface BoardDeleteAction {
+    data class MoveStickers(val targetBoardId: String = HOME_BOARD_ID) : BoardDeleteAction
+    data object DeleteStickers : BoardDeleteAction
+}
+
 class StickerStore(private val context: Context, private val database: StickerDatabase = StickerDatabase.get(context)) {
     private val directory = File(context.filesDir, "stickers").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("collection", Context.MODE_PRIVATE)
@@ -84,27 +89,80 @@ class StickerStore(private val context: Context, private val database: StickerDa
         loadBoardsInternal() to entity.toBoard()
     }
 
-    // 지정한 보드의 이름을 변경하고 갱신된 보드 목록을 반환
+    // 기본 보드를 제외한 보드의 이름을 변경하고 갱신된 보드 목록을 반환
     suspend fun renameBoard(boardId: String, name: String): List<Board> = withContext(Dispatchers.IO) {
         prepareStorage()
+        require(boardId != HOME_BOARD_ID) { "기본 Home 보드의 이름은 수정할 수 없어요." }
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "보드 이름을 입력해주세요." }
         check(boardDao.renameBoard(boardId, trimmed, System.currentTimeMillis()) == 1) { "보드를 찾을 수 없어요." }
         loadBoardsInternal()
     }
 
-    // 기본 보드가 아닌 보드를 삭제하고 필요 시 기본 보드로 전환
-    suspend fun deleteBoard(boardId: String, currentBoardId: String): BoardSnapshot = withContext(Dispatchers.IO) {
+    // 지정한 보드에 속한 스티커 개수를 조회
+    suspend fun countBoardStickers(boardId: String): Int = withContext(Dispatchers.IO) {
         prepareStorage()
-        require(boardId != HOME_BOARD_ID) { "기본 home 보드는 삭제할 수 없어요." }
-        database.withTransaction {
-            check(boardDao.markBoardDeleted(boardId, System.currentTimeMillis()) == 1) { "보드를 삭제할 수 없어요." }
-            boardDao.deleteBoardStickers(boardId)
+        boardDao.countStickersInBoard(boardId)
+    }
+
+    // 기본 보드가 아닌 보드를 삭제하고 소속 스티커를 이동하거나 함께 삭제
+    suspend fun deleteBoard(
+        boardId: String,
+        currentBoardId: String,
+        action: BoardDeleteAction = BoardDeleteAction.MoveStickers(HOME_BOARD_ID)
+    ): BoardSnapshot = withContext(Dispatchers.IO) {
+        prepareStorage()
+        require(boardId != HOME_BOARD_ID) { "기본 Home 보드는 삭제할 수 없어요." }
+        val now = System.currentTimeMillis()
+        val deletedStickerIds = mutableListOf<String>()
+        when (action) {
+            is BoardDeleteAction.MoveStickers -> {
+                require(action.targetBoardId != boardId) { "삭제할 보드로는 이동할 수 없어요." }
+                require(boardDao.countActiveBoard(action.targetBoardId) > 0) { "이동할 보드를 찾을 수 없어요." }
+                database.withTransaction {
+                    val stickerIds = boardDao.loadStickerIdsInBoard(boardId)
+                    if (stickerIds.isNotEmpty()) {
+                        boardDao.insertBoardStickers(
+                            stickerIds.map { BoardStickerEntity(action.targetBoardId, it, now) }
+                        )
+                    }
+                    boardDao.deleteBoardStickers(boardId)
+                    check(boardDao.markBoardDeleted(boardId, now) == 1) { "보드를 삭제할 수 없어요." }
+                }
+            }
+            BoardDeleteAction.DeleteStickers -> {
+                database.withTransaction {
+                    val stickerIds = boardDao.loadStickerIdsInBoard(boardId)
+                    boardDao.deleteBoardStickers(boardId)
+                    check(boardDao.markBoardDeleted(boardId, now) == 1) { "보드를 삭제할 수 없어요." }
+                    for (stickerId in stickerIds) {
+                        if (boardDao.countBoardsForSticker(stickerId) == 0) {
+                            dao.markDeleted(stickerId, now)
+                            deletedStickerIds.add(stickerId)
+                        }
+                    }
+                }
+                for (stickerId in deletedStickerIds) {
+                    File(directory, "$stickerId.png").delete()
+                }
+            }
         }
         val boards = loadBoardsInternal()
         val nextBoardId = if (currentBoardId == boardId || boards.none { it.id == currentBoardId }) HOME_BOARD_ID else currentBoardId
         saveLastBoardId(nextBoardId)
         BoardSnapshot(boards, nextBoardId, loadBoardStickersInternal(nextBoardId))
+    }
+
+    // 스티커를 현재 보드에서 대상 보드로 이동
+    suspend fun moveSticker(stickerId: String, fromBoardId: String, toBoardId: String) = withContext(Dispatchers.IO) {
+        prepareStorage()
+        if (fromBoardId == toBoardId) return@withContext
+        require(boardDao.countActiveBoard(toBoardId) > 0) { "이동할 보드를 찾을 수 없어요." }
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            boardDao.deleteBoardSticker(fromBoardId, stickerId)
+            boardDao.insertBoardSticker(BoardStickerEntity(toBoardId, stickerId, now))
+        }
     }
 
     // 저장된 목록과 이미지 파일을 읽어 전체 스티커 목록을 복원
@@ -126,6 +184,7 @@ class StickerStore(private val context: Context, private val database: StickerDa
                     isDefault = true
                 )
             )
+            boardDao.normalizeDefaultBoardName(HOME_BOARD_ID, HOME_BOARD_NAME)
             if (dao.imported() != 0) return@withTransaction
             val list = JSONArray(prefs.getString("items", "[]"))
             val items = buildList {

@@ -19,9 +19,10 @@ import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
-// 수집함에 스티커를 표시하고 낙하, 드래그 및 클릭 동작을 처리
-internal fun StickerJar(stickers: List<Sticker>, onSelect: (Sticker) -> Unit) {
+// 수집함에 스티커를 표시하고 낙하, 드래그, 클릭 및 길게 누르기 동작을 처리
+internal fun StickerJar(stickers: List<Sticker>, onSelect: (Sticker) -> Unit, onMove: (Sticker) -> Unit) {
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnMove by rememberUpdatedState(onMove)
     var bounds by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     val size = with(density) { 112.dp.toPx() }
@@ -51,7 +52,12 @@ internal fun StickerJar(stickers: List<Sticker>, onSelect: (Sticker) -> Unit) {
                 }
                 Image(sticker.bitmap.asImageBitmap(), sticker.title,
                     Modifier.size(112.dp).graphicsLayer { translationX = body.x; translationY = body.y; rotationZ = body.angle }
-                        .pointerInput(sticker.id) { detectTapGestures(onTap = { currentOnSelect(currentSticker) }) }
+                        .pointerInput(sticker.id) {
+                            detectTapGestures(
+                                onTap = { currentOnSelect(currentSticker) },
+                                onLongPress = { currentOnMove(currentSticker) }
+                            )
+                        }
                         .pointerInput(sticker.id, bounds) {
                             detectDragGestures(onDragStart = { body.startDrag() },
                                 onDragEnd = { body.endDrag() }, onDragCancel = { body.endDrag() }) { change, delta ->
