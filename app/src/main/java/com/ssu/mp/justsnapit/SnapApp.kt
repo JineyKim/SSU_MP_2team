@@ -2,6 +2,7 @@ package com.ssu.mp.justsnapit
 
 import com.ssu.mp.justsnapit.data.Board
 import com.ssu.mp.justsnapit.data.HOME_BOARD_ID
+import com.ssu.mp.justsnapit.data.PrintRequest
 import com.ssu.mp.justsnapit.data.Sticker
 import com.ssu.mp.justsnapit.data.StickerPlacement
 import com.ssu.mp.justsnapit.data.StickerStore
@@ -33,7 +34,9 @@ import com.ssu.mp.justsnapit.ui.camera.CameraScreen
 import com.ssu.mp.justsnapit.ui.collection.CollectionScreen
 import com.ssu.mp.justsnapit.ui.collection.StickerDetail
 import com.ssu.mp.justsnapit.ui.components.ModeButton
+import com.ssu.mp.justsnapit.ui.components.RoundButton
 import com.ssu.mp.justsnapit.ui.editor.StickerEditor
+import com.ssu.mp.justsnapit.ui.print.PrintRequestScreen
 import com.ssu.mp.justsnapit.ui.theme.Lime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,6 +53,9 @@ fun SnapApp() {
     var stickers by remember { mutableStateOf(emptyList<Sticker>()) }
     var boardBackgroundBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var managingBoards by rememberSaveable { mutableStateOf(false) }
+    var printing by rememberSaveable { mutableStateOf(false) }
+    var allStickersForPrint by remember { mutableStateOf(emptyList<Sticker>()) }
+    var printRequests by remember { mutableStateOf(emptyList<PrintRequest>()) }
     var backgroundEditingBoardId by remember { mutableStateOf<String?>(null) }
     var backgroundSaving by remember { mutableStateOf(false) }
     var backgroundError by remember { mutableStateOf<String?>(null) }
@@ -205,8 +211,25 @@ fun SnapApp() {
         }
     }
 
+    // 출력 서비스 신청 화면을 열고 전체 스티커와 기존 신청 내역을 로드
+    fun openPrintScreen() {
+        managingBoards = false
+        pinMode = false
+        selectedPinnedId = null
+        printing = true
+        scope.launch {
+            runCatching {
+                allStickersForPrint = store.load()
+                printRequests = store.loadPrintRequests()
+            }.onFailure {
+                error = "출력 신청 정보를 읽지 못했어요."
+            }
+        }
+    }
+
     BackHandler(
-        backgroundEditingBoardId != null ||
+        printing ||
+            backgroundEditingBoardId != null ||
             tagEditingSticker != null ||
             pinMode ||
             selected != null ||
@@ -216,6 +239,7 @@ fun SnapApp() {
             grid
     ) {
         when {
+            printing -> printing = false
             backgroundEditingBoardId != null -> if (!backgroundSaving) backgroundEditingBoardId = null
             tagEditingSticker != null -> { tagEditingSticker = null; tagEditingInitialIds = null }
             pinMode -> { pinMode = false; selectedPinnedId = null }
@@ -234,7 +258,7 @@ fun SnapApp() {
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .padding(16.dp)
-                .then(if (selected != null || managingBoards) Modifier.blur(20.dp) else Modifier)
+                .then(if (selected != null || managingBoards || printing) Modifier.blur(20.dp) else Modifier)
         ) {
             if (editing == null) {
                 // 하단 전환 버튼 위의 남은 공간에 현재 선택한 화면을 표시
@@ -282,11 +306,24 @@ fun SnapApp() {
                         )
                     }
                 }
-                // 화면 아래 중앙에 카메라와 수집함 전환 버튼을 나란히 배치
-                Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp, bottom = 14.dp)
-                    .border(2.dp, Lime, CircleShape).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ModeButton("▣", "카메라", camera) { pinMode = false; selectedPinnedId = null; camera = true }
-                    ModeButton("☺", "수집함", !camera) { camera = false }
+                // 화면 하단 좌측에 출력 신청 버튼, 중앙에 카메라·수집함 전환 버튼을 배치
+                Box(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)) {
+                    if (!camera) {
+                        Box(Modifier.align(Alignment.CenterStart)) {
+                            RoundButton("🖨", "출력 신청", size = 48, onClick = ::openPrintScreen)
+                        }
+                    }
+                    // 화면 아래 중앙에 카메라와 수집함 전환 버튼을 나란히 배치
+                    Row(
+                        Modifier
+                            .align(Alignment.Center)
+                            .border(2.dp, Lime, CircleShape)
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ModeButton("▣", "카메라", camera) { pinMode = false; selectedPinnedId = null; camera = true }
+                        ModeButton("☺", "수집함", !camera) { camera = false }
+                    }
                 }
             } else {
                 StickerEditor(requireNotNull(editing), onEdit = { editing = it }, onReset = { editing = original },
@@ -324,6 +361,7 @@ fun SnapApp() {
                     backgroundError = null
                     backgroundEditingBoardId = board.id
                 },
+                onOpenPrint = ::openPrintScreen,
                 onInspectDelete = { board ->
                     store.inspectBoardDelete(board.id)
                 },
@@ -337,6 +375,24 @@ fun SnapApp() {
                     selectedPinnedId = null
                 },
                 onClose = { managingBoards = false }
+            )
+        }
+        if (printing) {
+            PrintRequestScreen(
+                boards = boards,
+                activeBoardId = activeBoardId,
+                allStickers = allStickersForPrint,
+                requests = printRequests,
+                onLoadBoardStickerIds = { boardId -> store.loadBoardStickerIds(boardId) },
+                onSubmit = { draft ->
+                    val (updated, saved) = store.submitPrintRequest(draft)
+                    printRequests = updated
+                    saved
+                },
+                onDeleteRequest = { id ->
+                    printRequests = store.deletePrintRequest(id)
+                },
+                onClose = { printing = false }
             )
         }
         backgroundEditingBoard?.let { targetBoard ->

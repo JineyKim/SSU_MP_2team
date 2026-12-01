@@ -67,12 +67,48 @@ sealed interface BoardDeleteAction {
     data object DeleteExclusiveStickers : BoardDeleteAction
 }
 
+const val PRINT_TARGET_BOARD = "board"
+const val PRINT_TARGET_STICKERS = "stickers"
+
+data class PrintRequestDraft(
+    val targetType: String,
+    val boardId: String,
+    val boardName: String,
+    val stickerIds: List<String>,
+    val finish: String,
+    val sizeOption: String,
+    val quantity: Int,
+    val recipientName: String,
+    val phone: String,
+    val address: String,
+    val note: String
+)
+
+data class PrintRequest(
+    val id: String,
+    val targetType: String,
+    val boardId: String,
+    val boardName: String,
+    val stickerIds: List<String>,
+    val stickerCount: Int,
+    val finish: String,
+    val sizeOption: String,
+    val quantity: Int,
+    val recipientName: String,
+    val phone: String,
+    val address: String,
+    val note: String,
+    val status: String,
+    val createdAt: Long
+)
+
 class StickerStore(private val context: Context, private val database: StickerDatabase = StickerDatabase.get(context)) {
     private val directory = File(context.filesDir, "stickers").apply { mkdirs() }
     private val backgroundDir = File(context.filesDir, "board_backgrounds").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("collection", Context.MODE_PRIVATE)
     private val dao = database.stickers()
     private val boardDao = database.boards()
+    private val printDao = database.printRequests()
     private val filenamePattern = Regex("SnappedAt[0-9]{14}-UTC-[0-9a-f]{8}")
     private val timestampFormat = DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.ROOT).withZone(ZoneOffset.UTC)
     private val random = SecureRandom()
@@ -429,6 +465,70 @@ class StickerStore(private val context: Context, private val database: StickerDa
         updated
     }
 
+    // 저장된 출력 신청 내역 목록을 최신순으로 조회
+    suspend fun loadPrintRequests(): List<PrintRequest> = withContext(Dispatchers.IO) {
+        prepareStorage()
+        printDao.loadPrintRequests().map { it.toPrintRequest() }
+    }
+
+    // 지정한 보드에 포함된 스티커 식별자 목록을 조회
+    suspend fun loadBoardStickerIds(boardId: String): List<String> = withContext(Dispatchers.IO) {
+        prepareStorage()
+        boardDao.loadStickerIdsInBoard(boardId)
+    }
+
+    // 입력된 출력 신청 정보를 검증하고 로컬 데이터베이스에 저장
+    suspend fun submitPrintRequest(draft: PrintRequestDraft): Pair<List<PrintRequest>, PrintRequest> = withContext(Dispatchers.IO) {
+        prepareStorage()
+        val recipient = draft.recipientName.trim()
+        val phone = draft.phone.trim()
+        val address = draft.address.trim()
+        val note = draft.note.trim()
+        val stickerIds = draft.stickerIds.distinct()
+        require(stickerIds.isNotEmpty()) { "출력할 스티커가 최소 1개 이상 필요해요." }
+        require(draft.quantity in 1..99) { "수량은 1개 이상 99개 이하로 입력해주세요." }
+        require(recipient.isNotEmpty()) { "받으시는분 성함을 입력해주세요." }
+        require(phone.isNotEmpty()) { "전화번호를 입력해주세요." }
+        require(address.isNotEmpty()) { "주소를 입력해주세요." }
+
+        val now = System.currentTimeMillis()
+        val timestamp = timestampFormat.format(Instant.ofEpochMilli(now))
+        var id: String
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val suffix = String.format(Locale.ROOT, "%08x", random.nextInt())
+            id = "Print$timestamp-UTC-$suffix"
+            if (printDao.countPrintRequest(id) == 0) break
+        }
+        val entity = PrintRequestEntity(
+            id = id,
+            targetType = draft.targetType,
+            boardId = draft.boardId,
+            boardName = draft.boardName,
+            stickerIdsJson = JSONArray(stickerIds).toString(),
+            stickerCount = stickerIds.size,
+            finish = draft.finish,
+            sizeOption = draft.sizeOption,
+            quantity = draft.quantity,
+            recipientName = recipient,
+            phone = phone,
+            address = address,
+            note = note,
+            status = "신청 완료",
+            createdAt = now,
+            pendingSync = true
+        )
+        printDao.insertPrintRequest(entity)
+        printDao.loadPrintRequests().map { it.toPrintRequest() } to entity.toPrintRequest()
+    }
+
+    // 지정한 출력 신청 내역을 삭제하고 갱신된 목록을 반환
+    suspend fun deletePrintRequest(id: String): List<PrintRequest> = withContext(Dispatchers.IO) {
+        prepareStorage()
+        check(printDao.deletePrintRequest(id) == 1) { "신청 내역을 찾을 수 없어요." }
+        printDao.loadPrintRequests().map { it.toPrintRequest() }
+    }
+
     // 보드 엔티티를 화면 모델로 변환
     private fun BoardEntity.toBoard(): Board = Board(
         id = id,
@@ -438,6 +538,33 @@ class StickerStore(private val context: Context, private val database: StickerDa
         backgroundType = backgroundType,
         backgroundValue = backgroundValue
     )
+
+    // 출력 신청 엔티티를 화면 모델로 변환
+    private fun PrintRequestEntity.toPrintRequest(): PrintRequest {
+        val array = runCatching { JSONArray(stickerIdsJson) }.getOrNull()
+        val ids = buildList {
+            if (array != null) {
+                for (i in 0 until array.length()) add(array.getString(i))
+            }
+        }
+        return PrintRequest(
+            id = id,
+            targetType = targetType,
+            boardId = boardId,
+            boardName = boardName,
+            stickerIds = ids,
+            stickerCount = stickerCount,
+            finish = finish,
+            sizeOption = sizeOption,
+            quantity = quantity,
+            recipientName = recipientName,
+            phone = phone,
+            address = address,
+            note = note,
+            status = status,
+            createdAt = createdAt
+        )
+    }
 
     // 사진을 읽고 크기를 제한하여 비트맵으로 반환
     suspend fun decode(uri: Uri): Bitmap = withContext(Dispatchers.IO) {
