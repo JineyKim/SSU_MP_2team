@@ -250,7 +250,7 @@ fun SnapApp() {
             else -> camera = false
         }
     }
-    // 전체 화면의 검정 배경과 연두색 테두리를 그리고, 상세·보드 관리·로딩 화면을 위에 겹쳐 표시
+    // 전체 화면의 검정 배경과 스카이 블루 테두리를 그리고, 상세·보드 관리·로딩 화면을 위에 겹쳐 표시
     Box(Modifier.fillMaxSize().background(Color.Black).border(3.dp, Lime, RoundedCornerShape(48.dp))) {
         // 상단 메뉴, 본문, 하단 전환 버튼을 세로로 배치하고 덮개 화면이 열리면 배경 흐림 처리
         Column(
