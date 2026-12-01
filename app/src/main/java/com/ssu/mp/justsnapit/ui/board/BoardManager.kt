@@ -19,30 +19,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ssu.mp.justsnapit.data.Board
 import com.ssu.mp.justsnapit.data.BoardDeleteAction
-import com.ssu.mp.justsnapit.data.HOME_BOARD_ID
+import com.ssu.mp.justsnapit.data.BoardDeleteInfo
 import com.ssu.mp.justsnapit.ui.theme.Charcoal
 import com.ssu.mp.justsnapit.ui.theme.Lime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-// 보드 목록 조회, 전환, 생성, 이름 수정 및 삭제 화면 표시
+// 태그 기반 보드 목록 조회, 전환, 생성, 이름 수정, 배경 변경 및 삭제 화면 표시
 internal fun BoardManager(
     boards: List<Board>,
     activeBoardId: String,
     onSelect: (Board) -> Unit,
     onCreate: suspend (String) -> Unit,
     onRename: suspend (Board, String) -> Unit,
-    onCountStickers: suspend (Board) -> Int,
+    onEditBackground: (Board) -> Unit,
+    onInspectDelete: suspend (Board) -> BoardDeleteInfo,
     onDelete: suspend (Board, BoardDeleteAction) -> Unit,
     onClose: () -> Unit
 ) {
     var creating by remember { mutableStateOf(false) }
     var editingBoard by remember { mutableStateOf<Board?>(null) }
     var deletingBoard by remember { mutableStateOf<Board?>(null) }
-    var deletingStickerCount by remember { mutableStateOf<Int?>(null) }
-    var deleteStickersToo by remember { mutableStateOf(false) }
-    var moveTargetBoardId by remember { mutableStateOf(HOME_BOARD_ID) }
+    var deleteInfo by remember { mutableStateOf<BoardDeleteInfo?>(null) }
+    var deleteExclusiveStickers by remember { mutableStateOf(false) }
     var draftName by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
@@ -62,14 +62,14 @@ internal fun BoardManager(
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp)
+                .heightIn(max = 560.dp)
                 .clip(RoundedCornerShape(28.dp))
                 .background(Color(0xFF161616))
                 .border(1.5.dp, Lime.copy(alpha = 0.6f), RoundedCornerShape(28.dp))
                 .clickable(enabled = false) {}
                 .padding(20.dp)
         ) {
-            // 상단 제목과 새 보드 생성 버튼 가로 배치
+            // 상단 제목과 새 태그 보드 생성 버튼 가로 배치
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -84,9 +84,14 @@ internal fun BoardManager(
                         creating = true
                     }
                 ) {
-                    Text("+ 새 보드", color = Lime, fontWeight = FontWeight.SemiBold)
+                    Text("+ 새 태그 보드", color = Lime, fontWeight = FontWeight.SemiBold)
                 }
             }
+            Text(
+                "태그 없는 스티커는 Home에, 태그가 붙은 스티커는 각 태그 보드에 표시돼요.",
+                color = Color.Gray,
+                fontSize = 12.sp
+            )
             Spacer(Modifier.height(12.dp))
             // 등록된 보드 목록을 세로로 스크롤 표시
             LazyColumn(
@@ -95,7 +100,8 @@ internal fun BoardManager(
             ) {
                 items(boards, key = { it.id }) { board ->
                     val selected = board.id == activeBoardId
-                    // 개별 보드 선택 영역과 편집·삭제 버튼 가로 배치
+                    val displayName = if (board.isDefault) board.name else "#${board.name}"
+                    // 개별 보드 선택 영역과 배경·편집·삭제 버튼 가로 배치
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -107,7 +113,7 @@ internal fun BoardManager(
                                 shape = RoundedCornerShape(18.dp)
                             )
                             .clickable(enabled = !submitting) { onSelect(board) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 보드 이름과 기본 보드 표시 세로 배치
@@ -118,7 +124,7 @@ internal fun BoardManager(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    board.name,
+                                    displayName,
                                     color = if (selected) Lime else Color.White,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -130,7 +136,7 @@ internal fun BoardManager(
                                     Text(
                                         "기본",
                                         color = Color.Black,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
@@ -140,34 +146,43 @@ internal fun BoardManager(
                                 }
                             }
                             if (selected) {
-                                Text("현재 보드", color = Color.LightGray, fontSize = 12.sp)
+                                Text("현재 보드", color = Color.LightGray, fontSize = 11.sp)
                             }
+                        }
+                        TextButton(
+                            enabled = !submitting,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            onClick = { onEditBackground(board) }
+                        ) {
+                            Text("배경", color = Lime, fontSize = 12.sp)
                         }
                         if (!board.isDefault) {
                             TextButton(
                                 enabled = !submitting,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 onClick = {
                                     draftName = board.name
                                     actionError = null
                                     editingBoard = board
                                 }
                             ) {
-                                Text("편집", color = Color.White, fontSize = 13.sp)
+                                Text("편집", color = Color.White, fontSize = 12.sp)
                             }
                             TextButton(
                                 enabled = !submitting,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 onClick = {
                                     actionError = null
-                                    deleteStickersToo = false
-                                    moveTargetBoardId = HOME_BOARD_ID
-                                    deletingStickerCount = null
+                                    deleteExclusiveStickers = false
+                                    deleteInfo = null
                                     deletingBoard = board
                                     scope.launch {
-                                        deletingStickerCount = runCatching { onCountStickers(board) }.getOrDefault(0)
+                                        deleteInfo = runCatching { onInspectDelete(board) }
+                                            .getOrDefault(BoardDeleteInfo(0, 0))
                                     }
                                 }
                             ) {
-                                Text("삭제", color = Color(0xFFFF9B9B), fontSize = 13.sp)
+                                Text("삭제", color = Color(0xFFFF9B9B), fontSize = 12.sp)
                             }
                         }
                     }
@@ -185,16 +200,16 @@ internal fun BoardManager(
 
     if (creating) {
         BoardNameDialog(
-            title = "새 보드 만들기",
+            title = "새 태그 보드 만들기",
             confirmLabel = "생성",
             name = draftName,
             onNameChange = { draftName = it; actionError = null },
             saving = submitting,
             error = actionError,
             onConfirm = {
-                val input = draftName.trim()
+                val input = draftName.trim().trimStart('#').trim()
                 if (input.isEmpty()) {
-                    actionError = "보드 이름을 입력해주세요."
+                    actionError = "태그 이름을 입력해주세요."
                     return@BoardNameDialog
                 }
                 submitting = true
@@ -219,16 +234,16 @@ internal fun BoardManager(
 
     editingBoard?.let { target ->
         BoardNameDialog(
-            title = "보드 이름 편집",
+            title = "태그 이름 편집",
             confirmLabel = "저장",
             name = draftName,
             onNameChange = { draftName = it; actionError = null },
             saving = submitting,
             error = actionError,
             onConfirm = {
-                val input = draftName.trim()
+                val input = draftName.trim().trimStart('#').trim()
                 if (input.isEmpty()) {
-                    actionError = "보드 이름을 입력해주세요."
+                    actionError = "태그 이름을 입력해주세요."
                     return@BoardNameDialog
                 }
                 submitting = true
@@ -240,7 +255,7 @@ internal fun BoardManager(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        actionError = e.message ?: "보드 이름을 수정하지 못했어요."
+                        actionError = e.message ?: "태그 이름을 수정하지 못했어요."
                     } finally {
                         submitting = false
                     }
@@ -251,103 +266,59 @@ internal fun BoardManager(
     }
 
     deletingBoard?.let { target ->
-        val destinations = remember(boards, target.id) { boards.filter { it.id != target.id } }
-        val selectedTargetId = if (destinations.any { it.id == moveTargetBoardId }) {
-            moveTargetBoardId
-        } else {
-            destinations.firstOrNull { it.id == HOME_BOARD_ID }?.id ?: destinations.firstOrNull()?.id ?: HOME_BOARD_ID
-        }
-        val stickerCount = deletingStickerCount
+        val info = deleteInfo
         AlertDialog(
             onDismissRequest = { if (!submitting) deletingBoard = null },
-            title = { Text("보드 삭제") },
+            title = { Text("'#${target.name}' 태그 보드 삭제") },
             text = {
-                // 삭제 확인 안내, 스티커 처리 옵션 및 이동 대상 보드 선택 세로 배치
+                // 태그 삭제 영향 안내와 단독 태그 스티커 처리 선택 세로 배치
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
-                        stickerCount == null -> Text("'${target.name}' 보드를 확인하는 중…")
-                        stickerCount == 0 -> Text("'${target.name}' 보드를 삭제할까요?")
+                        info == null -> Text("보드에 연결된 스티커를 확인하는 중…")
+                        info.exclusiveCount == 0 && info.sharedCount == 0 -> {
+                            Text("'#${target.name}' 태그 보드를 삭제할까요?")
+                        }
+                        info.exclusiveCount == 0 -> {
+                            Text(
+                                "이 보드의 스티커 ${info.sharedCount}개는 다른 태그도 가지고 있어 '#${target.name}' 태그만 제거되고 그대로 유지돼요."
+                            )
+                        }
                         else -> {
-                            Text("'${target.name}' 보드에 스티커 ${stickerCount}개가 있어요. 스티커를 어떻게 할까요?")
-                            // 스티커 유지 및 이동 옵션 가로 배치
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !submitting) { deleteStickersToo = false }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = !deleteStickersToo,
-                                    onClick = { if (!submitting) deleteStickersToo = false }
+                            if (info.sharedCount > 0) {
+                                Text(
+                                    "다른 태그도 있는 스티커 ${info.sharedCount}개는 '#${target.name}' 태그만 제거돼요.",
+                                    color = Color.LightGray,
+                                    fontSize = 13.sp
                                 )
-                                Text("스티커 유지 (다른 보드로 이동)", fontSize = 14.sp)
                             }
-                            if (!deleteStickersToo && destinations.isNotEmpty()) {
-                                // 이동할 보드 목록을 세로로 스크롤 표시
-                                LazyColumn(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 160.dp)
-                                        .padding(start = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(destinations, key = { it.id }) { destination ->
-                                        val isPicked = destination.id == selectedTargetId
-                                        // 이동 대상 보드 선택 항목 가로 배치
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (isPicked) Color(0xFF232919) else Charcoal)
-                                                .border(
-                                                    width = if (isPicked) 1.5.dp else 1.dp,
-                                                    color = if (isPicked) Lime else Color.White.copy(alpha = 0.12f),
-                                                    shape = RoundedCornerShape(12.dp)
-                                                )
-                                                .clickable(enabled = !submitting) { moveTargetBoardId = destination.id }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                destination.name,
-                                                color = if (isPicked) Lime else Color.White,
-                                                fontSize = 14.sp,
-                                                fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (destination.isDefault) {
-                                                Text(
-                                                    "기본",
-                                                    color = Color.Black,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(Lime)
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            // 스티커 함께 삭제 옵션 가로 배치
+                            Text("'#${target.name}' 태그만 가진 스티커 ${info.exclusiveCount}개를 어떻게 할까요?")
+                            // 단독 태그 스티커 Home 유지 선택 항목 가로 배치
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = !submitting) { deleteStickersToo = true }
+                                    .clickable(enabled = !submitting) { deleteExclusiveStickers = false }
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
-                                    selected = deleteStickersToo,
-                                    onClick = { if (!submitting) deleteStickersToo = true }
+                                    selected = !deleteExclusiveStickers,
+                                    onClick = { if (!submitting) deleteExclusiveStickers = false }
+                                )
+                                Text("Home 보드에 남기기", fontSize = 14.sp)
+                            }
+                            // 단독 태그 스티커 함께 삭제 선택 항목 가로 배치
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !submitting) { deleteExclusiveStickers = true }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = deleteExclusiveStickers,
+                                    onClick = { if (!submitting) deleteExclusiveStickers = true }
                                 )
                                 Text("스티커 함께 삭제", color = Color(0xFFFF9B9B), fontSize = 14.sp)
                             }
@@ -360,12 +331,12 @@ internal fun BoardManager(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !submitting && stickerCount != null,
+                    enabled = !submitting && info != null,
                     onClick = {
-                        val action = if (stickerCount != null && stickerCount > 0 && deleteStickersToo) {
-                            BoardDeleteAction.DeleteStickers
+                        val action = if (info != null && info.exclusiveCount > 0 && deleteExclusiveStickers) {
+                            BoardDeleteAction.DeleteExclusiveStickers
                         } else {
-                            BoardDeleteAction.MoveStickers(selectedTargetId)
+                            BoardDeleteAction.KeepInHome
                         }
                         submitting = true
                         actionError = null
@@ -396,7 +367,7 @@ internal fun BoardManager(
 }
 
 @Composable
-// 보드 이름 입력과 저장 확인을 처리하는 공통 대화상자 표시
+// 보드 태그 이름 입력과 저장 확인을 처리하는 공통 대화상자 표시
 private fun BoardNameDialog(
     title: String,
     confirmLabel: String,
@@ -411,7 +382,7 @@ private fun BoardNameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            // 보드 이름 입력란과 오류 안내 세로 배치
+            // 태그 이름 입력란과 오류 안내 세로 배치
             Column {
                 OutlinedTextField(
                     value = name,
@@ -419,7 +390,8 @@ private fun BoardNameDialog(
                     enabled = !saving,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("보드 이름 입력") }
+                    prefix = { Text("#") },
+                    placeholder = { Text("태그 이름 입력") }
                 )
                 error?.let {
                     Spacer(Modifier.height(8.dp))
@@ -441,99 +413,149 @@ private fun BoardNameDialog(
 }
 
 @Composable
-// 선택한 스티커를 다른 보드로 이동하는 대상 선택 대화상자 표시
-internal fun MoveStickerDialog(
+// 스티커에 연결할 태그를 여러 개 선택하거나 새 태그를 추가하는 대화상자 표시
+internal fun StickerTagsDialog(
     stickerTitle: String,
-    boards: List<Board>,
-    activeBoardId: String,
-    onMove: suspend (Board) -> Unit,
+    tagBoards: List<Board>,
+    initialTagIds: Set<String>,
+    onCreateTagBoard: suspend (String) -> Board,
+    onSaveTags: suspend (Set<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var moving by remember { mutableStateOf(false) }
-    var moveError by remember { mutableStateOf<String?>(null) }
+    var selectedIds by remember(initialTagIds) { mutableStateOf(initialTagIds) }
+    var newTagName by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val targets = remember(boards, activeBoardId) { boards.filter { it.id != activeBoardId } }
 
     AlertDialog(
-        onDismissRequest = { if (!moving) onDismiss() },
-        title = { Text("보드 이동") },
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("'$stickerTitle' 태그 편집") },
         text = {
-            // 안내 문구와 이동 가능한 보드 목록을 세로로 배치
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("'$stickerTitle' 스티커를 이동할 보드를 선택하세요.", fontSize = 13.sp)
-                if (targets.isEmpty()) {
-                    Text(
-                        "이동할 다른 보드가 없어요. 보드 관리에서 새 보드를 만들어보세요.",
-                        color = Color.Gray,
-                        fontSize = 13.sp
+            // 안내 문구, 새 태그 입력란, 기존 태그 체크 목록을 세로로 배치
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "태그를 여러 개 선택하면 각 태그 보드에 모두 표시되고, 모두 해제하면 Home에 표시돼요.",
+                    color = Color.LightGray,
+                    fontSize = 12.sp
+                )
+                // 새 태그 이름 입력란과 추가 버튼을 가로로 배치
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newTagName,
+                        onValueChange = { newTagName = it; error = null },
+                        enabled = !saving,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        prefix = { Text("#") },
+                        placeholder = { Text("새 태그 추가") }
                     )
-                } else {
-                    // 이동 대상 보드 목록을 세로로 스크롤 표시
-                    LazyColumn(
-                        Modifier.heightIn(max = 260.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    TextButton(
+                        enabled = !saving,
+                        onClick = {
+                            val input = newTagName.trim().trimStart('#').trim()
+                            if (input.isEmpty()) {
+                                error = "태그 이름을 입력해주세요."
+                                return@TextButton
+                            }
+                            saving = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    val created = onCreateTagBoard(input)
+                                    selectedIds = selectedIds + created.id
+                                    newTagName = ""
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.message ?: "태그를 만들지 못했어요."
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        }
                     ) {
-                        items(targets, key = { it.id }) { board ->
-                            // 이동 대상 보드 항목을 가로로 배치
+                        Text("추가", color = Lime)
+                    }
+                }
+                if (tagBoards.isEmpty()) {
+                    Text("아직 만든 태그가 없어요. 위에서 새 태그를 추가해보세요.", color = Color.Gray, fontSize = 13.sp)
+                } else {
+                    // 선택 가능한 태그 보드 목록을 세로로 스크롤 표시
+                    LazyColumn(
+                        Modifier.heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(tagBoards, key = { it.id }) { board ->
+                            val checked = board.id in selectedIds
+                            // 태그 체크박스와 이름을 가로로 배치
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Charcoal)
-                                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                                    .clickable(enabled = !moving) {
-                                        moving = true
-                                        moveError = null
-                                        scope.launch {
-                                            try {
-                                                onMove(board)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                moveError = e.message ?: "스티커를 이동하지 못했어요."
-                                            } finally {
-                                                moving = false
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    board.name,
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (board.isDefault) {
-                                    Text(
-                                        "기본",
-                                        color = Color.Black,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Lime)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (checked) Color(0xFF232919) else Charcoal)
+                                    .border(
+                                        1.dp,
+                                        if (checked) Lime else Color.White.copy(alpha = 0.12f),
+                                        RoundedCornerShape(12.dp)
                                     )
-                                }
+                                    .clickable(enabled = !saving) {
+                                        selectedIds = if (checked) selectedIds - board.id else selectedIds + board.id
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    enabled = !saving,
+                                    onCheckedChange = { isChecked ->
+                                        selectedIds = if (isChecked) selectedIds + board.id else selectedIds - board.id
+                                    }
+                                )
+                                Text(
+                                    "#${board.name}",
+                                    color = if (checked) Lime else Color.White,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
-                moveError?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(
+                enabled = !saving,
+                onClick = {
+                    saving = true
+                    error = null
+                    scope.launch {
+                        try {
+                            onSaveTags(selectedIds)
+                            onDismiss()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "태그를 저장하지 못했어요."
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }
+            ) {
+                Text(if (saving) "저장 중…" else "저장")
+            }
+        },
         dismissButton = {
-            TextButton(enabled = !moving, onClick = onDismiss) {
-                Text(if (moving) "이동 중…" else "닫기")
+            TextButton(enabled = !saving, onClick = onDismiss) {
+                Text("취소")
             }
         }
     )
