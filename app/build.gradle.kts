@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,6 +7,16 @@ plugins {
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+
+// Team demo credentials are supplied in the ignored root local.properties.
+val localSettings = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+val syncToken = localSettings.getProperty("JUSTSNAPIT_API_TOKEN", "").trim()
+require(syncToken.isEmpty() || syncToken.matches(Regex("[0-9a-fA-F]{64}"))) {
+    "JUSTSNAPIT_API_TOKEN must be the 64-character hex token from the server .env"
+}
 
 android {
     namespace = "com.ssu.mp.justsnapit"
@@ -18,11 +30,16 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "SYNC_BASE_URL", "\"http://20.214.152.5:8000\"")
+        buildConfigField("String", "SYNC_API_TOKEN", "\"\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "SYNC_API_TOKEN", "\"$syncToken\"")
+        }
         release {
             optimization {
                 enable = false
@@ -35,6 +52,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

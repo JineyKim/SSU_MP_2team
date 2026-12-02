@@ -90,6 +90,21 @@ data class PrintRequestEntity(
 
 @Dao
 interface StickerDao {
+
+    // Cloud snapshot access; includes tombstones and physical deletion tracking.
+    @Query("SELECT * FROM stickers")
+    suspend fun syncReadStickers(): List<StickerEntity>
+
+    @Query("DELETE FROM stickers")
+    suspend fun syncClearStickers()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun syncWriteStickers(rows: List<StickerEntity>)
+
+    @Query("UPDATE stickers SET pendingSync = 0 WHERE pendingSync = 1")
+    suspend fun syncMarkStickersClean()
+
+
     // 삭제되지 않은 스티커를 생성 순서대로 조회
     @Query("SELECT * FROM stickers WHERE deleted = 0 ORDER BY createdAt, id")
     suspend fun load(): List<StickerEntity>
@@ -129,6 +144,33 @@ interface StickerDao {
 
 @Dao
 interface BoardDao {
+
+    // Cloud snapshot access; includes tombstones and physical deletion tracking.
+    @Query("SELECT * FROM boards")
+    suspend fun syncReadBoards(): List<BoardEntity>
+
+    @Query("DELETE FROM boards")
+    suspend fun syncClearBoards()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun syncWriteBoards(rows: List<BoardEntity>)
+
+    @Query("UPDATE boards SET pendingSync = 0 WHERE pendingSync = 1")
+    suspend fun syncMarkBoardsClean()
+
+    @Query("SELECT * FROM board_stickers")
+    suspend fun syncReadPlacements(): List<BoardStickerEntity>
+
+    @Query("DELETE FROM board_stickers")
+    suspend fun syncClearPlacements()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun syncWritePlacements(rows: List<BoardStickerEntity>)
+
+    @Query("UPDATE board_stickers SET pendingSync = 0 WHERE pendingSync = 1")
+    suspend fun syncMarkPlacementsClean()
+
+
     // 삭제되지 않은 보드를 기본 보드 우선, 생성 순서대로 조회
     @Query("SELECT * FROM boards WHERE deleted = 0 ORDER BY isDefault DESC, createdAt ASC, id ASC")
     suspend fun loadBoards(): List<BoardEntity>
@@ -288,6 +330,21 @@ interface BoardDao {
 
 @Dao
 interface PrintRequestDao {
+
+    // Cloud snapshot access; includes tombstones and physical deletion tracking.
+    @Query("SELECT * FROM print_requests")
+    suspend fun syncReadPrintRequests(): List<PrintRequestEntity>
+
+    @Query("DELETE FROM print_requests")
+    suspend fun syncClearPrintRequests()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun syncWritePrintRequests(rows: List<PrintRequestEntity>)
+
+    @Query("UPDATE print_requests SET pendingSync = 0 WHERE pendingSync = 1")
+    suspend fun syncMarkPrintRequestsClean()
+
+
     // 저장된 출력 신청 내역을 최신 순서대로 조회
     @Query("SELECT * FROM print_requests ORDER BY createdAt DESC, id DESC")
     suspend fun loadPrintRequests(): List<PrintRequestEntity>
