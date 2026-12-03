@@ -114,6 +114,9 @@ class StickerStore(private val context: Context, private val database: StickerDa
     private val random = SecureRandom()
     private val lastBoardKey = "last_board_id"
 
+    // Cloud sync must run after the existing local storage migration.
+    internal suspend fun prepareForSync() = withContext(Dispatchers.IO) { prepareStorage() }
+
     // 기본 보드와 최근 방문 보드, 해당 보드의 스티커 목록을 복원
     suspend fun loadWorkspace(): BoardSnapshot = withContext(Dispatchers.IO) {
         prepareStorage()

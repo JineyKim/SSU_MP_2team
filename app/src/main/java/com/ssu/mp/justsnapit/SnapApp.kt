@@ -8,6 +8,10 @@ import com.ssu.mp.justsnapit.data.StickerPlacement
 import com.ssu.mp.justsnapit.data.StickerStore
 import com.ssu.mp.justsnapit.data.cutOut
 import com.ssu.mp.justsnapit.data.outlined
+import com.ssu.mp.justsnapit.data.remote.SyncManager
+import com.ssu.mp.justsnapit.data.remote.ApiException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
@@ -48,6 +52,9 @@ fun SnapApp() {
     val context = LocalContext.current
     val store = remember { StickerStore(context) }
     val scope = rememberCoroutineScope()
+    val cloud = remember(context.applicationContext) { SyncManager(context.applicationContext) }
+    var cloudStatus by remember { mutableStateOf(if (cloud.enabled) "서버 연결 중" else "로컬 모드 · 토큰 미설정") }
+    var refreshingCloud by remember { mutableStateOf(false) }
     var boards by remember { mutableStateOf(emptyList<Board>()) }
     var activeBoardId by rememberSaveable { mutableStateOf(HOME_BOARD_ID) }
     var stickers by remember { mutableStateOf(emptyList<Sticker>()) }
@@ -80,15 +87,77 @@ fun SnapApp() {
     }
     val tagBoards = remember(boards) { boards.filter { !it.isDefault } }
 
+    // Refresh only before loading the UI or on an explicit user request.
+    // Background uploads do not overwrite data currently being edited on screen.
+    suspend fun refreshCloud() {
+        if (!cloud.enabled) return
+        cloudStatus = "서버 동기화 중"
+        try {
+            store.prepareForSync()
+            cloud.refresh()
+            cloudStatus = "서버 동기화 완료"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            cloudStatus = if (e is ApiException) "서버 오류 HTTP ${e.code} · 재시도" else "오프라인/동기화 실패 · 재시도"
+        }
+    }
+
+    suspend fun reloadWorkspace() {
+        val snapshot = store.loadWorkspace()
+        boards = snapshot.boards
+        activeBoardId = snapshot.activeBoardId
+        stickers = snapshot.stickers
+        boardBackgroundBitmap = store.loadBoardBackgroundBitmap(boards.firstOrNull { it.id == activeBoardId })
+    }
+
     LaunchedEffect(Unit) {
-        runCatching { store.loadWorkspace() }
-            .onSuccess { snapshot ->
-                boards = snapshot.boards
-                activeBoardId = snapshot.activeBoardId
-                stickers = snapshot.stickers
+        try {
+            refreshCloud()
+            reloadWorkspace()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "보드를 읽지 못했어요."
+        } finally {
+            loaded = true
+        }
+    }
+
+    // Poll only the local DB; when nothing changed, no HTTP request is made.
+    LaunchedEffect(loaded, cloud.enabled) {
+        if (!loaded || !cloud.enabled) return@LaunchedEffect
+        while (true) {
+            delay(3000)
+            if (refreshingCloud) continue
+            try {
+                if (cloud.pushChanges() && !refreshingCloud) cloudStatus = "서버 업로드 완료 · 새로고침"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!refreshingCloud) cloudStatus = if (e is ApiException) "서버 오류 HTTP ${e.code} · 재시도" else "오프라인/동기화 실패 · 재시도"
+                delay(7000)
             }
-            .onFailure { error = "보드를 읽지 못했어요." }
-        loaded = true
+        }
+    }
+
+    fun manualCloudRefresh() {
+        if (!cloud.enabled || !loaded || busy || refreshingCloud || selected != null || managingBoards || printing || editing != null || backgroundSaving || pinMode) return
+        refreshingCloud = true
+        busy = true
+        scope.launch {
+            try {
+                refreshCloud()
+                reloadWorkspace()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "보드를 읽지 못했어요."
+            } finally {
+                refreshingCloud = false
+                busy = false
+            }
+        }
     }
 
     LaunchedEffect(currentBoard?.id, currentBoard?.backgroundType, currentBoard?.backgroundValue) {
@@ -304,6 +373,16 @@ fun SnapApp() {
                             onSendToBack = ::sendToBack,
                             modifier = Modifier.fillMaxSize()
                         )
+                    }
+                }
+                if (!camera) {
+                    TextButton(
+                        onClick = ::manualCloudRefresh,
+                        enabled = cloud.enabled && loaded && !busy && !refreshingCloud && !pinMode && selected == null && !managingBoards && !printing,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 32.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(cloudStatus, style = MaterialTheme.typography.labelSmall, color = Lime)
                     }
                 }
                 // 화면 하단 좌측에 출력 신청 버튼, 중앙에 카메라·수집함 전환 버튼을 배치
