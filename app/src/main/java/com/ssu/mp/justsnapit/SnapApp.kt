@@ -8,6 +8,8 @@ import com.ssu.mp.justsnapit.data.StickerPlacement
 import com.ssu.mp.justsnapit.data.StickerStore
 import com.ssu.mp.justsnapit.data.cutOut
 import com.ssu.mp.justsnapit.data.outlined
+import com.ssu.mp.justsnapit.data.remote.AuthSession
+import com.ssu.mp.justsnapit.data.remote.AuthStore
 import com.ssu.mp.justsnapit.data.remote.SyncManager
 import com.ssu.mp.justsnapit.data.remote.ApiException
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,8 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.ssu.mp.justsnapit.ui.auth.AccountDialog
+import com.ssu.mp.justsnapit.ui.auth.AuthDialog
 import com.ssu.mp.justsnapit.ui.board.BoardBackgroundDialog
 import com.ssu.mp.justsnapit.ui.board.BoardManager
 import com.ssu.mp.justsnapit.ui.board.StickerTagsDialog
@@ -52,8 +56,12 @@ fun SnapApp() {
     val context = LocalContext.current
     val store = remember { StickerStore(context) }
     val scope = rememberCoroutineScope()
-    val cloud = remember(context.applicationContext) { SyncManager(context.applicationContext) }
-    var cloudStatus by remember { mutableStateOf(if (cloud.enabled) "서버 연결 중" else "로컬 모드 · 토큰 미설정") }
+    val authStore = remember(context.applicationContext) { AuthStore(context.applicationContext) }
+    val cloud = remember(context.applicationContext) { SyncManager(context.applicationContext, authStore) }
+    var authSession by remember { mutableStateOf<AuthSession?>(authStore.load()) }
+    var showAuthDialog by rememberSaveable { mutableStateOf(false) }
+    var showAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var cloudStatus by remember { mutableStateOf(if (authStore.load() != null) "서버 연결 중" else "로컬 모드 · 로그인") }
     var refreshingCloud by remember { mutableStateOf(false) }
     var boards by remember { mutableStateOf(emptyList<Board>()) }
     var activeBoardId by rememberSaveable { mutableStateOf(HOME_BOARD_ID) }
@@ -87,10 +95,12 @@ fun SnapApp() {
     }
     val tagBoards = remember(boards) { boards.filter { !it.isDefault } }
 
-    // Refresh only before loading the UI or on an explicit user request.
-    // Background uploads do not overwrite data currently being edited on screen.
+    // 시작 시 또는 사용자 요청 시 서버 동기화 수행
     suspend fun refreshCloud() {
-        if (!cloud.enabled) return
+        if (!cloud.enabled) {
+            cloudStatus = "로컬 모드 · 로그인"
+            return
+        }
         cloudStatus = "서버 동기화 중"
         try {
             store.prepareForSync()
@@ -98,8 +108,16 @@ fun SnapApp() {
             cloudStatus = "서버 동기화 완료"
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ApiException) {
+            if (e.code == 401) {
+                authStore.clear()
+                authSession = null
+                cloudStatus = "세션 만료 · 다시 로그인"
+            } else {
+                cloudStatus = "서버 오류 HTTP ${e.code} · 재시도"
+            }
         } catch (e: Exception) {
-            cloudStatus = if (e is ApiException) "서버 오류 HTTP ${e.code} · 재시도" else "오프라인/동기화 실패 · 재시도"
+            cloudStatus = "오프라인/동기화 실패 · 재시도"
         }
     }
 
@@ -124,18 +142,27 @@ fun SnapApp() {
         }
     }
 
-    // Poll only the local DB; when nothing changed, no HTTP request is made.
-    LaunchedEffect(loaded, cloud.enabled) {
-        if (!loaded || !cloud.enabled) return@LaunchedEffect
+    // 로그인 상태일 때 3초마다 로컬 변경을 확인하여 서버에 자동 업로드
+    LaunchedEffect(loaded, authSession?.token) {
+        if (!loaded || authSession == null) return@LaunchedEffect
         while (true) {
             delay(3000)
             if (refreshingCloud) continue
             try {
-                if (cloud.pushChanges() && !refreshingCloud) cloudStatus = "서버 업로드 완료 · 새로고침"
+                if (cloud.pushChanges() && !refreshingCloud) cloudStatus = "서버 업로드 완료"
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ApiException) {
+                if (e.code == 401) {
+                    authStore.clear()
+                    authSession = null
+                    cloudStatus = "세션 만료 · 다시 로그인"
+                    return@LaunchedEffect
+                }
+                if (!refreshingCloud) cloudStatus = "서버 오류 HTTP ${e.code} · 재시도"
+                delay(7000)
             } catch (e: Exception) {
-                if (!refreshingCloud) cloudStatus = if (e is ApiException) "서버 오류 HTTP ${e.code} · 재시도" else "오프라인/동기화 실패 · 재시도"
+                if (!refreshingCloud) cloudStatus = "오프라인/동기화 실패 · 재시도"
                 delay(7000)
             }
         }
@@ -297,7 +324,9 @@ fun SnapApp() {
     }
 
     BackHandler(
-        printing ||
+        showAuthDialog ||
+            showAccountDialog ||
+            printing ||
             backgroundEditingBoardId != null ||
             tagEditingSticker != null ||
             pinMode ||
@@ -308,6 +337,8 @@ fun SnapApp() {
             grid
     ) {
         when {
+            showAuthDialog -> showAuthDialog = false
+            showAccountDialog -> showAccountDialog = false
             printing -> printing = false
             backgroundEditingBoardId != null -> if (!backgroundSaving) backgroundEditingBoardId = null
             tagEditingSticker != null -> { tagEditingSticker = null; tagEditingInitialIds = null }
@@ -327,7 +358,7 @@ fun SnapApp() {
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .padding(16.dp)
-                .then(if (selected != null || managingBoards || printing) Modifier.blur(20.dp) else Modifier)
+                .then(if (selected != null || managingBoards || printing || showAuthDialog) Modifier.blur(20.dp) else Modifier)
         ) {
             if (editing == null) {
                 // 하단 전환 버튼 위의 남은 공간에 현재 선택한 화면을 표시
@@ -376,13 +407,17 @@ fun SnapApp() {
                     }
                 }
                 if (!camera) {
+                    val session = authSession
+                    val statusLabel = if (session != null) "@${session.username} · $cloudStatus" else cloudStatus
                     TextButton(
-                        onClick = ::manualCloudRefresh,
-                        enabled = cloud.enabled && loaded && !busy && !refreshingCloud && !pinMode && selected == null && !managingBoards && !printing,
+                        onClick = {
+                            if (session == null) showAuthDialog = true else showAccountDialog = true
+                        },
+                        enabled = loaded && !busy && !refreshingCloud && !pinMode && selected == null && !managingBoards && !printing,
                         modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 32.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
-                        Text(cloudStatus, style = MaterialTheme.typography.labelSmall, color = Lime)
+                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = Lime)
                     }
                 }
                 // 화면 하단 좌측에 출력 신청 버튼, 중앙에 카메라·수집함 전환 버튼을 배치
@@ -549,6 +584,62 @@ fun SnapApp() {
                         }
                     }
                 }
+            )
+        }
+        if (showAuthDialog) {
+            AuthDialog(
+                onLogin = { username, password ->
+                    val session = cloud.login(username, password)
+                    authSession = session
+                    showAuthDialog = false
+                    refreshingCloud = true
+                    busy = true
+                    try {
+                        cloudStatus = "서버 데이터 불러오는 중"
+                        cloud.pullServerOnly()
+                        cloudStatus = "서버 동기화 완료"
+                        reloadWorkspace()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ApiException) {
+                        cloudStatus = "서버 오류 HTTP ${e.code} · 재시도"
+                    } catch (e: Exception) {
+                        cloudStatus = "오프라인/동기화 실패 · 재시도"
+                    } finally {
+                        refreshingCloud = false
+                        busy = false
+                    }
+                },
+                onSignup = { username, password, nickname ->
+                    val session = cloud.signup(username, password, nickname)
+                    authSession = session
+                    showAuthDialog = false
+                    refreshingCloud = true
+                    busy = true
+                    try {
+                        refreshCloud()
+                        reloadWorkspace()
+                    } finally {
+                        refreshingCloud = false
+                        busy = false
+                    }
+                },
+                onDismiss = { showAuthDialog = false }
+            )
+        }
+        val activeSession = authSession
+        if (showAccountDialog && activeSession != null) {
+            AccountDialog(
+                session = activeSession,
+                syncStatus = cloudStatus,
+                syncBusy = busy || refreshingCloud,
+                onRefresh = ::manualCloudRefresh,
+                onLogout = {
+                    cloud.logout()
+                    authSession = null
+                    cloudStatus = "로컬 모드 · 로그인"
+                },
+                onDismiss = { showAccountDialog = false }
             )
         }
         // 처리 중에는 어두운 덮개를 표시하고 아래 화면의 터치 입력 차단
