@@ -1,5 +1,14 @@
 package com.ssu.mp.justsnapit.ui.collection
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.view.Surface
+import android.view.WindowManager
+import kotlin.math.abs
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -29,15 +39,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.ssu.mp.justsnapit.data.Sticker
 import com.ssu.mp.justsnapit.data.StickerPlacement
+import com.ssu.mp.justsnapit.physics.FixedObstacle
 import com.ssu.mp.justsnapit.physics.StickerPhysics
 import com.ssu.mp.justsnapit.ui.components.SnapIcon
 import com.ssu.mp.justsnapit.ui.theme.Charcoal
 import com.ssu.mp.justsnapit.ui.theme.Lime
-import kotlinx.coroutines.delay
-import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
-// 보드 영역에 스티커를 표시하고 물리 낙하, 핀 고정·해제, 배치 변형 및 태그 편집 호출을 처리
+// 보드 영역에 스티커를 표시하고 기울기 중력, 스티커 간 충돌, 핀 고정·해제, 배치 변형 및 태그 편집 호출을 처리
 internal fun StickerJar(
     stickers: List<Sticker>,
     pinMode: Boolean,
@@ -51,14 +60,113 @@ internal fun StickerJar(
     onSendToBack: (Sticker) -> Unit,
     onExitPinMode: () -> Unit
 ) {
+    val context = LocalContext.current
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentOnEditTags by rememberUpdatedState(onEditTags)
     val currentOnTogglePin by rememberUpdatedState(onTogglePin)
     val currentOnSelectPinned by rememberUpdatedState(onSelectPinned)
     val currentOnPlacementChange by rememberUpdatedState(onPlacementChange)
+    val currentStickers by rememberUpdatedState(stickers)
+
     var bounds by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     val size = with(density) { 112.dp.toPx() }
+    val bodies = remember { mutableMapOf<String, StickerPhysics>() }
+
+    // 기기 기울기에 따른 화면 기준 중력 가속도 벡터 보관
+    val gravity = remember { floatArrayOf(0f, 1650f) }
+
+    // 중력 또는 가속도 센서를 현재 화면 회전 방향에 맞춰 보정해 중력 벡터로 변환
+    DisposableEffect(context) {
+        val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        val sensor = manager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (manager == null || sensor == null) {
+            onDispose {}
+        } else {
+            val baseGravity = 1650f
+            val alpha = 0.16f
+            val listener = object : SensorEventListener {
+                @Suppress("DEPRECATION")
+                private fun displayRotation(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching { context.display?.rotation }.getOrNull()
+                        ?: windowManager?.defaultDisplay?.rotation
+                        ?: Surface.ROTATION_0
+                } else {
+                    windowManager?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                }
+
+                override fun onSensorChanged(event: SensorEvent) {
+                    val ax = event.values[0]
+                    val ay = event.values[1]
+                    val (rawGx, rawGy) = when (displayRotation()) {
+                        Surface.ROTATION_90 -> ay to ax
+                        Surface.ROTATION_180 -> ax to -ay
+                        Surface.ROTATION_270 -> -ay to -ax
+                        else -> -ax to ay
+                    }
+                    val normGx = (rawGx / 9.81f).coerceIn(-1.2f, 1.2f)
+                    val normGy = (rawGy / 9.81f).coerceIn(-1.2f, 1.2f)
+                    val targetGx = if (abs(normGx) < 0.06f) 0f else normGx * baseGravity
+                    val targetGy = if (abs(normGy) < 0.06f) 0f else normGy * baseGravity
+                    gravity[0] = gravity[0] + (targetGx - gravity[0]) * alpha
+                    gravity[1] = gravity[1] + (targetGy - gravity[1]) * alpha
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            onDispose { manager.unregisterListener(listener) }
+        }
+    }
+
+    // 고정되지 않은 스티커 전체의 물리 이동과 스티커 간 충돌을 단일 프레임 루프로 계산
+    LaunchedEffect(bounds) {
+        if (bounds.width == 0 || bounds.height == 0) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val rawDt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.025f)
+                last = now
+                val unfixed = currentStickers.filter { !it.placement.fixed }
+                val activeIds = unfixed.map { it.id }.toSet()
+                bodies.keys.retainAll(activeIds)
+
+                val activeBodies = unfixed.mapIndexed { index, sticker ->
+                    val body = bodies.getOrPut(sticker.id) { StickerPhysics() }
+                    body.place(bounds.width.toFloat(), size, index)
+                    body
+                }
+
+                if (rawDt > 0f && activeBodies.isNotEmpty()) {
+                    val w = bounds.width.toFloat()
+                    val h = bounds.height.toFloat()
+                    val spanX = (w - size).coerceAtLeast(0f)
+                    val spanY = (h - size).coerceAtLeast(0f)
+                    val halfSize = size * 0.5f
+                    val obstacles = currentStickers
+                        .filter { it.placement.fixed }
+                        .map { fixedSticker ->
+                            FixedObstacle(
+                                centerX = spanX * fixedSticker.placement.x + halfSize,
+                                centerY = spanY * fixedSticker.placement.y + halfSize,
+                                radius = size * 0.38f * fixedSticker.placement.scale
+                            )
+                        }
+                    val subSteps = 2
+                    val stepDt = rawDt / subSteps
+                    repeat(subSteps) {
+                        for (body in activeBodies) {
+                            body.step(stepDt, gravity[0], gravity[1], w, h, size)
+                        }
+                        StickerPhysics.resolveCollisions(activeBodies, obstacles, w, h, size)
+                    }
+                }
+            }
+        }
+    }
+
     val editingSticker = remember(stickers, pinMode, selectedPinnedId) {
         if (!pinMode) null else stickers.firstOrNull { it.id == selectedPinnedId && it.placement.fixed }
     }
@@ -157,22 +265,9 @@ internal fun StickerJar(
                         }
                     }
                 } else {
-                    val body = remember { StickerPhysics() }
-                    LaunchedEffect(bounds) {
-                        if (bounds.width == 0) return@LaunchedEffect
-                        body.place(bounds.width.toFloat(), size, index)
-                        var last = 0L
-                        while (true) {
-                            if (body.dragging || body.isResting(bounds.height.toFloat(), size)) {
-                                last = 0L
-                                delay(50.milliseconds)
-                                continue
-                            }
-                            withFrameNanos { now ->
-                                val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(.032f)
-                                last = now
-                                body.update(dt, bounds.width.toFloat(), bounds.height.toFloat(), size)
-                            }
+                    val body = bodies.getOrPut(sticker.id) {
+                        StickerPhysics().also {
+                            if (bounds.width > 0) it.place(bounds.width.toFloat(), size, index)
                         }
                     }
                     Image(
