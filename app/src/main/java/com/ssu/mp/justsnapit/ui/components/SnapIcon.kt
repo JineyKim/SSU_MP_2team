@@ -47,6 +47,19 @@ fun SnapIcon(symbol: String, color: Color, size: Int = 26) {
                     line(9f, 16.5f, 15f, 16.5f)
                     line(9f, 19f, 13f, 19f)
                 }
+                "👥" -> {
+                    drawCircle(color, 3.2f, Offset(9.5f, 8f), style = stroke)
+                    drawArc(color, 180f, 180f, false, Offset(3.5f, 14f), Size(12f, 8f), style = stroke)
+                    drawCircle(color, 2.5f, Offset(16.5f, 9f), style = stroke)
+                    drawArc(color, 210f, 150f, false, Offset(12.5f, 14.5f), Size(8.5f, 7f), style = stroke)
+                }
+                "↗" -> {
+                    line(8.6f, 10.9f, 15.4f, 7.1f)
+                    line(8.6f, 13.1f, 15.4f, 16.9f)
+                    drawCircle(color, 2.6f, Offset(6.5f, 12f))
+                    drawCircle(color, 2.6f, Offset(17.5f, 6f))
+                    drawCircle(color, 2.6f, Offset(17.5f, 18f))
+                }
                 "•••" -> for (x in listOf(5f,12f,19f)) drawCircle(color,1.6f,Offset(x,12f))
                 "⊞", "◉" -> for (x in listOf(3f,14f)) for (y in listOf(3f,14f))
                     drawRoundRect(color,Offset(x,y),Size(7f,7f),CornerRadius(1.5f),style=stroke)

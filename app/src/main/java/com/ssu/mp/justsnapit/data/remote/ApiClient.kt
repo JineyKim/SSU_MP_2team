@@ -8,11 +8,35 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 internal class ApiException(val code: Int, val detail: String? = null) : IOException(detail ?: "HTTP $code")
+
+data class SearchUser(val id: String, val nickname: String)
+data class FriendUser(val id: String, val userId: String, val nickname: String)
+data class FriendsState(
+    val friends: List<FriendUser> = emptyList(),
+    val incoming: List<FriendUser> = emptyList(),
+    val outgoing: List<FriendUser> = emptyList()
+)
+data class BoardInvite(
+    val id: String,
+    val fromUserId: String,
+    val toUserId: String,
+    val fromNickname: String,
+    val toNickname: String,
+    val boardId: String,
+    val boardName: String,
+    val status: String,
+    val createdAt: Long
+)
+data class BoardInvitesState(
+    val incoming: List<BoardInvite> = emptyList(),
+    val outgoing: List<BoardInvite> = emptyList()
+)
 
 internal data class ImageRef(val kind: String, val filename: String) {
     init {
@@ -129,6 +153,131 @@ internal class ApiClient(
     fun logout() {
         if (!enabled) return
         postJson("/auth/logout", JSONObject(), requireAuth = true)
+    }
+
+    // 인증된 GET 요청으로 JSON 객체 응답 조회
+    private fun getJson(path: String): JSONObject {
+        val conn = connection(path, "GET", requireAuth = true)
+        try {
+            checkResponse(conn)
+            val raw = conn.inputStream.readLimited(maxJson).toString(Charsets.UTF_8)
+            return if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // 인증된 DELETE 요청 수행
+    private fun deleteRequest(path: String) {
+        val conn = connection(path, "DELETE", requireAuth = true)
+        try {
+            checkResponse(conn)
+            conn.inputStream.readLimited(65536)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // 현재 로그인 사용자의 닉네임을 변경하고 갱신된 닉네임 반환
+    fun updateNickname(nickname: String): String {
+        val res = postJson("/auth/nickname", JSONObject().put("nickname", nickname.trim()), requireAuth = true)
+        return res.getString("nickname")
+    }
+
+    // 닉네임 기준으로 다른 사용자 검색
+    fun searchUsersByNickname(query: String): List<SearchUser> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val arr = getJson("/friends/search?nickname=$encoded").optJSONArray("users") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                add(SearchUser(obj.getString("id"), obj.getString("nickname")))
+            }
+        }
+    }
+
+    // 내 친구 목록과 받은·보낸 친구 요청 조회
+    fun listFriends(): FriendsState {
+        val json = getJson("/friends")
+        fun parseList(key: String): List<FriendUser> {
+            val arr = json.optJSONArray(key) ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(FriendUser(o.getString("id"), o.getString("userId"), o.getString("nickname")))
+                }
+            }
+        }
+        return FriendsState(
+            friends = parseList("friends"),
+            incoming = parseList("incoming"),
+            outgoing = parseList("outgoing")
+        )
+    }
+
+    // 닉네임으로 친구 요청 전송
+    fun sendFriendRequest(nickname: String): String {
+        val res = postJson("/friends/request", JSONObject().put("nickname", nickname.trim()), requireAuth = true)
+        return res.optString("status", "pending")
+    }
+
+    // 받은 친구 요청 수락 또는 거절
+    fun respondFriendRequest(requestId: String, accept: Boolean) {
+        postJson("/friends/respond", JSONObject().put("id", requestId).put("accept", accept), requireAuth = true)
+    }
+
+    // 친구 관계 삭제
+    fun removeFriend(friendUserId: String) {
+        deleteRequest("/friends/$friendUserId")
+    }
+
+    // 받은·보낸 보드 초대 목록 조회
+    fun listBoardInvites(): BoardInvitesState {
+        val json = getJson("/board-invites")
+        fun parseList(key: String): List<BoardInvite> {
+            val arr = json.optJSONArray(key) ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        BoardInvite(
+                            id = o.getString("id"),
+                            fromUserId = o.getString("fromUserId"),
+                            toUserId = o.getString("toUserId"),
+                            fromNickname = o.getString("fromNickname"),
+                            toNickname = o.getString("toNickname"),
+                            boardId = o.getString("boardId"),
+                            boardName = o.getString("boardName"),
+                            status = o.getString("status"),
+                            createdAt = o.getLong("createdAt")
+                        )
+                    )
+                }
+            }
+        }
+        return BoardInvitesState(incoming = parseList("incoming"), outgoing = parseList("outgoing"))
+    }
+
+    // 친구에게 현재 보드 초대 전송
+    fun sendBoardInvite(toUserId: String, boardId: String, boardName: String) {
+        postJson(
+            "/board-invites",
+            JSONObject()
+                .put("toUserId", toUserId)
+                .put("boardId", boardId)
+                .put("boardName", boardName),
+            requireAuth = true
+        )
+    }
+
+    // 받은 보드 초대 수락 또는 거절
+    fun respondBoardInvite(inviteId: String, accept: Boolean) {
+        postJson("/board-invites/respond", JSONObject().put("id", inviteId).put("accept", accept), requireAuth = true)
+    }
+
+    // 보드 관리자가 초대했거나 참여 중인 사용자를 제거
+    fun removeBoardInvite(inviteId: String) {
+        deleteRequest("/board-invites/$inviteId")
     }
 
     // 현재 로그인 사용자의 최신 서버 스냅샷 조회

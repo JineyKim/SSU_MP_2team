@@ -10,6 +10,8 @@ import com.ssu.mp.justsnapit.data.cutOut
 import com.ssu.mp.justsnapit.data.outlined
 import com.ssu.mp.justsnapit.data.remote.AuthSession
 import com.ssu.mp.justsnapit.data.remote.AuthStore
+import com.ssu.mp.justsnapit.data.remote.BoardInvitesState
+import com.ssu.mp.justsnapit.data.remote.FriendsState
 import com.ssu.mp.justsnapit.data.remote.SyncManager
 import com.ssu.mp.justsnapit.data.remote.ApiException
 import kotlinx.coroutines.CancellationException
@@ -30,9 +32,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ssu.mp.justsnapit.ui.auth.AccountDialog
 import com.ssu.mp.justsnapit.ui.auth.AuthDialog
 import com.ssu.mp.justsnapit.ui.board.BoardBackgroundDialog
@@ -45,6 +50,8 @@ import com.ssu.mp.justsnapit.ui.components.ModeButton
 import com.ssu.mp.justsnapit.ui.components.RoundButton
 import com.ssu.mp.justsnapit.ui.editor.StickerEditor
 import com.ssu.mp.justsnapit.ui.print.PrintRequestScreen
+import com.ssu.mp.justsnapit.ui.social.BoardInviteDialog
+import com.ssu.mp.justsnapit.ui.social.FriendManagerDialog
 import com.ssu.mp.justsnapit.ui.theme.Lime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,7 +68,13 @@ fun SnapApp() {
     var authSession by remember { mutableStateOf<AuthSession?>(authStore.load()) }
     var showAuthDialog by rememberSaveable { mutableStateOf(false) }
     var showAccountDialog by rememberSaveable { mutableStateOf(false) }
-    var cloudStatus by remember { mutableStateOf(if (authStore.load() != null) "서버 연결 중" else "로컬 모드 · 로그인") }
+    var showFriendsDialog by rememberSaveable { mutableStateOf(false) }
+    var friendsInitialTab by remember { mutableIntStateOf(0) }
+    var showShareDialog by rememberSaveable { mutableStateOf(false) }
+    var socialLoading by remember { mutableStateOf(false) }
+    var friendsState by remember { mutableStateOf(FriendsState()) }
+    var invitesState by remember { mutableStateOf(BoardInvitesState()) }
+    var cloudOnline by remember { mutableStateOf(false) }
     var refreshingCloud by remember { mutableStateOf(false) }
     var boards by remember { mutableStateOf(emptyList<Board>()) }
     var activeBoardId by rememberSaveable { mutableStateOf(HOME_BOARD_ID) }
@@ -98,27 +111,78 @@ fun SnapApp() {
     // 시작 시 또는 사용자 요청 시 서버 동기화 수행
     suspend fun refreshCloud() {
         if (!cloud.enabled) {
-            cloudStatus = "로컬 모드 · 로그인"
+            cloudOnline = false
             return
         }
-        cloudStatus = "서버 동기화 중"
         try {
             store.prepareForSync()
             cloud.refresh()
-            cloudStatus = "서버 동기화 완료"
+            cloudOnline = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            cloudOnline = false
+            if (e.code == 401) {
+                authStore.clear()
+                authSession = null
+            }
+        } catch (e: Exception) {
+            cloudOnline = false
+        }
+    }
+
+    // 친구 목록과 보드 초대 목록을 서버에서 새로 조회
+    suspend fun refreshSocial() {
+        if (!cloud.enabled) return
+        socialLoading = true
+        try {
+            friendsState = cloud.listFriends()
+            invitesState = cloud.listBoardInvites()
+            cloudOnline = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
             if (e.code == 401) {
                 authStore.clear()
                 authSession = null
-                cloudStatus = "세션 만료 · 다시 로그인"
+                cloudOnline = false
+                showFriendsDialog = false
+                showShareDialog = false
+                showAuthDialog = true
             } else {
-                cloudStatus = "서버 오류 HTTP ${e.code} · 재시도"
+                error = e.detail ?: "친구 정보를 불러오지 못했어요."
             }
         } catch (e: Exception) {
-            cloudStatus = "오프라인/동기화 실패 · 재시도"
+            cloudOnline = false
+            error = "서버에 연결할 수 없어요."
+        } finally {
+            socialLoading = false
         }
+    }
+
+    // 친구 관리 화면 열기 (비로그인 시 로그인 화면으로 유도)
+    fun openFriends(initialTab: Int = 0) {
+        if (authSession == null) {
+            showAuthDialog = true
+            return
+        }
+        pinMode = false
+        selectedPinnedId = null
+        friendsInitialTab = initialTab
+        showFriendsDialog = true
+        scope.launch { refreshSocial() }
+    }
+
+    // 현재 보드 초대 화면 열기 (비로그인 시 로그인 화면으로 유도)
+    fun openShareBoard() {
+        if (authSession == null) {
+            showAuthDialog = true
+            return
+        }
+        pinMode = false
+        selectedPinnedId = null
+        showShareDialog = true
+        scope.launch { refreshSocial() }
     }
 
     suspend fun reloadWorkspace() {
@@ -142,6 +206,18 @@ fun SnapApp() {
         }
     }
 
+    // 로그인 상태일 때 10초마다 받은 친구 요청과 보드 초대를 백그라운드로 갱신
+    LaunchedEffect(loaded, authSession?.token) {
+        if (!loaded || authSession == null) return@LaunchedEffect
+        while (true) {
+            runCatching {
+                friendsState = cloud.listFriends()
+                invitesState = cloud.listBoardInvites()
+            }
+            delay(10000)
+        }
+    }
+
     // 로그인 상태일 때 3초마다 로컬 변경을 확인하여 서버에 자동 업로드
     LaunchedEffect(loaded, authSession?.token) {
         if (!loaded || authSession == null) return@LaunchedEffect
@@ -149,20 +225,19 @@ fun SnapApp() {
             delay(3000)
             if (refreshingCloud) continue
             try {
-                if (cloud.pushChanges() && !refreshingCloud) cloudStatus = "서버 업로드 완료"
+                if (cloud.pushChanges() && !refreshingCloud) cloudOnline = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
+                cloudOnline = false
                 if (e.code == 401) {
                     authStore.clear()
                     authSession = null
-                    cloudStatus = "세션 만료 · 다시 로그인"
                     return@LaunchedEffect
                 }
-                if (!refreshingCloud) cloudStatus = "서버 오류 HTTP ${e.code} · 재시도"
                 delay(7000)
             } catch (e: Exception) {
-                if (!refreshingCloud) cloudStatus = "오프라인/동기화 실패 · 재시도"
+                cloudOnline = false
                 delay(7000)
             }
         }
@@ -324,7 +399,9 @@ fun SnapApp() {
     }
 
     BackHandler(
-        showAuthDialog ||
+        showShareDialog ||
+            showFriendsDialog ||
+            showAuthDialog ||
             showAccountDialog ||
             printing ||
             backgroundEditingBoardId != null ||
@@ -337,6 +414,8 @@ fun SnapApp() {
             grid
     ) {
         when {
+            showShareDialog -> showShareDialog = false
+            showFriendsDialog -> showFriendsDialog = false
             showAuthDialog -> showAuthDialog = false
             showAccountDialog -> showAccountDialog = false
             printing -> printing = false
@@ -358,9 +437,40 @@ fun SnapApp() {
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .padding(16.dp)
-                .then(if (selected != null || managingBoards || printing || showAuthDialog) Modifier.blur(20.dp) else Modifier)
+                .then(if (selected != null || managingBoards || printing || showAuthDialog || showFriendsDialog) Modifier.blur(20.dp) else Modifier)
         ) {
             if (editing == null) {
+                val pendingFriendCount = friendsState.incoming.size
+                val pendingInviteCount = invitesState.incoming.count { it.status == "pending" }
+                val totalPendingSocial = pendingFriendCount + pendingInviteCount
+                // 받은 친구 요청이나 보드 초대가 있으면 메인 화면 상단에 알림 배너 표시
+                if (!camera && authSession != null && totalPendingSocial > 0) {
+                    val notice = buildList {
+                        if (pendingFriendCount > 0) add("친구 요청 ${pendingFriendCount}건")
+                        if (pendingInviteCount > 0) add("보드 초대 ${pendingInviteCount}건")
+                    }.joinToString(" · ")
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF172833))
+                            .border(1.dp, Lime.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .clickable { openFriends(initialTab = 2) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "새 $notice 도착",
+                            color = Lime,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("확인", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 // 하단 전환 버튼 위의 남은 공간에 현재 선택한 화면을 표시
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (camera) {
@@ -389,6 +499,7 @@ fun SnapApp() {
                                     selectedPinnedId = null
                                 }
                             },
+                            onShareBoard = ::openShareBoard,
                             onAdd = ::pick,
                             onToggleGrid = {
                                 pinMode = false
@@ -408,7 +519,11 @@ fun SnapApp() {
                 }
                 if (!camera) {
                     val session = authSession
-                    val statusLabel = if (session != null) "@${session.username} · $cloudStatus" else cloudStatus
+                    val statusLabel = if (session != null) {
+                        "@${session.nickname} ${if (cloudOnline) "ON" else "OFF"}"
+                    } else {
+                        "로컬 모드 · 로그인"
+                    }
                     TextButton(
                         onClick = {
                             if (session == null) showAuthDialog = true else showAccountDialog = true
@@ -417,11 +532,15 @@ fun SnapApp() {
                         modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 32.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
-                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = Lime)
+                        Text(
+                            statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (session != null && !cloudOnline) Color.Gray else Lime
+                        )
                     }
                 }
-                // 화면 하단 좌측에 출력 신청 버튼, 중앙에 카메라·수집함 전환 버튼을 배치
-                Box(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)) {
+                // 화면 하단 좌측에 출력 신청, 중앙에 카메라·수집함 전환, 우측에 친구 관리 버튼을 배치
+                Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp)) {
                     if (!camera) {
                         Box(Modifier.align(Alignment.CenterStart)) {
                             RoundButton("🖨", "출력 신청", size = 48, onClick = ::openPrintScreen)
@@ -437,6 +556,30 @@ fun SnapApp() {
                     ) {
                         ModeButton("▣", "카메라", camera) { pinMode = false; selectedPinnedId = null; camera = true }
                         ModeButton("☺", "수집함", !camera) { camera = false }
+                    }
+                    if (!camera) {
+                        Box(Modifier.align(Alignment.CenterEnd)) {
+                            RoundButton("👥", "친구 관리", size = 48, onClick = { openFriends(if (totalPendingSocial > 0) 2 else 0) })
+                            if (authSession != null && totalPendingSocial > 0) {
+                                // 대기 중인 친구 요청·보드 초대 개수 배지 표시
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFFF6B6B))
+                                        .border(1.5.dp, Color.Black, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (totalPendingSocial > 9) "9+" else "$totalPendingSocial",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -592,36 +735,37 @@ fun SnapApp() {
                     val session = cloud.login(username, password)
                     authSession = session
                     showAuthDialog = false
-                    refreshingCloud = true
-                    busy = true
-                    try {
-                        cloudStatus = "서버 데이터 불러오는 중"
-                        cloud.pullServerOnly()
-                        cloudStatus = "서버 동기화 완료"
-                        reloadWorkspace()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: ApiException) {
-                        cloudStatus = "서버 오류 HTTP ${e.code} · 재시도"
-                    } catch (e: Exception) {
-                        cloudStatus = "오프라인/동기화 실패 · 재시도"
-                    } finally {
-                        refreshingCloud = false
-                        busy = false
+                    scope.launch {
+                        refreshingCloud = true
+                        busy = true
+                        try {
+                            cloud.pullServerOnly()
+                            cloudOnline = true
+                            reloadWorkspace()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            cloudOnline = false
+                        } finally {
+                            refreshingCloud = false
+                            busy = false
+                        }
                     }
                 },
                 onSignup = { username, password, nickname ->
                     val session = cloud.signup(username, password, nickname)
                     authSession = session
                     showAuthDialog = false
-                    refreshingCloud = true
-                    busy = true
-                    try {
-                        refreshCloud()
-                        reloadWorkspace()
-                    } finally {
-                        refreshingCloud = false
-                        busy = false
+                    scope.launch {
+                        refreshingCloud = true
+                        busy = true
+                        try {
+                            refreshCloud()
+                            reloadWorkspace()
+                        } finally {
+                            refreshingCloud = false
+                            busy = false
+                        }
                     }
                 },
                 onDismiss = { showAuthDialog = false }
@@ -631,15 +775,85 @@ fun SnapApp() {
         if (showAccountDialog && activeSession != null) {
             AccountDialog(
                 session = activeSession,
-                syncStatus = cloudStatus,
+                online = cloudOnline,
                 syncBusy = busy || refreshingCloud,
+                onUpdateNickname = { nextNickname ->
+                    authSession = cloud.updateNickname(nextNickname)
+                },
                 onRefresh = ::manualCloudRefresh,
                 onLogout = {
-                    cloud.logout()
-                    authSession = null
-                    cloudStatus = "로컬 모드 · 로그인"
+                    showAccountDialog = false
+                    scope.launch {
+                        busy = true
+                        try {
+                            cloud.logout()
+                            authSession = null
+                            cloudOnline = false
+                            friendsState = FriendsState()
+                            invitesState = BoardInvitesState()
+                            stickers = emptyList()
+                            boards = emptyList()
+                            activeBoardId = HOME_BOARD_ID
+                            selected = null
+                            pinMode = false
+                            selectedPinnedId = null
+                            allStickersForPrint = emptyList()
+                            printRequests = emptyList()
+                            boardBackgroundBitmap = null
+                            reloadWorkspace()
+                        } finally {
+                            busy = false
+                        }
+                    }
                 },
                 onDismiss = { showAccountDialog = false }
+            )
+        }
+        if (showFriendsDialog && activeSession != null) {
+            FriendManagerDialog(
+                friendsState = friendsState,
+                invitesState = invitesState,
+                loading = socialLoading,
+                initialTab = friendsInitialTab,
+                onSearch = { query -> cloud.searchUsersByNickname(query) },
+                onSendRequest = { nick ->
+                    val res = cloud.sendFriendRequest(nick)
+                    friendsState = cloud.listFriends()
+                    res
+                },
+                onRespondRequest = { id, accept ->
+                    cloud.respondFriendRequest(id, accept)
+                    friendsState = cloud.listFriends()
+                },
+                onRemoveFriend = { friendUserId ->
+                    cloud.removeFriend(friendUserId)
+                    friendsState = cloud.listFriends()
+                },
+                onRespondInvite = { inviteId, accept ->
+                    cloud.respondBoardInvite(inviteId, accept)
+                    invitesState = cloud.listBoardInvites()
+                },
+                onRefresh = ::refreshSocial,
+                onClose = { showFriendsDialog = false }
+            )
+        }
+        val shareBoard = currentBoard
+        if (showShareDialog && activeSession != null && shareBoard != null) {
+            BoardInviteDialog(
+                board = shareBoard,
+                friendsState = friendsState,
+                invitesState = invitesState,
+                loading = socialLoading,
+                onSendInvite = { toUserId, boardId, boardName ->
+                    cloud.sendBoardInvite(toUserId, boardId, boardName)
+                    invitesState = cloud.listBoardInvites()
+                },
+                onRemoveInvite = { inviteId ->
+                    cloud.removeBoardInvite(inviteId)
+                    invitesState = cloud.listBoardInvites()
+                },
+                onOpenFriends = { openFriends(0) },
+                onDismiss = { showShareDialog = false }
             )
         }
         // 처리 중에는 어두운 덮개를 표시하고 아래 화면의 터치 입력 차단
