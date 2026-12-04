@@ -28,7 +28,7 @@ import com.ssu.mp.justsnapit.ui.components.RoundButton
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-// 현재 보드 배경, 상단 관리·핀·보기·추가 버튼 및 스티커 목록을 표시
+// 현재 보드 배경, 상단 관리·핀·보기·공유 버튼 및 스티커 목록을 표시
 internal fun CollectionScreen(
     board: Board?,
     boardBackgroundBitmap: Bitmap?,
@@ -39,6 +39,7 @@ internal fun CollectionScreen(
     loaded: Boolean,
     onManageBoards: () -> Unit,
     onTogglePinMode: () -> Unit,
+    onShareBoard: () -> Unit,
     onAdd: () -> Unit,
     onToggleGrid: () -> Unit,
     onSelect: (Sticker) -> Unit,
@@ -53,7 +54,7 @@ internal fun CollectionScreen(
     val lightBackground = isLightBoardBackground(board, boardBackgroundBitmap != null)
     // 상단 메뉴와 보드 스티커 영역을 세로로 배치
     Column(modifier) {
-        // 상단에 앱 이름·현재 보드 이름과 보드 관리·핀·보기 전환·추가 버튼을 가로로 배치
+        // 상단에 앱 이름·현재 보드 이름과 보드 관리·핀·보기 전환·공유 버튼을 가로로 배치
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             // 앱 이름과 현재 보드 이름을 세로로 표시하고 버튼을 제외한 가로 공간을 차지
             Column(Modifier.weight(1f).clickable { onManageBoards() }) {
@@ -77,9 +78,9 @@ internal fun CollectionScreen(
             // 핀 버튼과 보기 전환 버튼 사이에 간격 추가
             Spacer(Modifier.width(6.dp))
             RoundButton(if (grid) "◉" else "⊞", "보기 전환", size = 40, onClick = { onToggleGrid() })
-            // 보기 전환 버튼과 사진 추가 버튼 사이에 간격 추가
+            // 보기 전환 버튼과 보드 공유 버튼 사이에 간격 추가
             Spacer(Modifier.width(6.dp))
-            RoundButton("+", "사진 추가", size = 40, onClick = { onAdd() })
+            RoundButton("↗", "보드 공유", size = 40, onClick = onShareBoard)
         }
         // 보드 배경 위에 스티커 본문과 빈 보드 안내를 겹쳐 표시
         Box(

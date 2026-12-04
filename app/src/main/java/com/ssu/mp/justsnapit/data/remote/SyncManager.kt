@@ -46,10 +46,79 @@ internal class SyncManager(
         session
     }
 
-    // 서버 세션을 만료하고 로컬 인증 정보를 제거
+    // 서버 세션을 만료하고 로컬 인증 정보, Room 데이터 및 캐시 이미지를 모두 초기화
     suspend fun logout() = withContext(Dispatchers.IO) {
-        runCatching { api.logout() }
-        authStore.clear()
+        lock.withLock {
+            runCatching { api.logout() }
+            baselineFile().delete()
+            authStore.clear()
+            db.withTransaction {
+                db.boards().syncClearPlacements()
+                db.stickers().syncClearStickers()
+                db.boards().syncClearBoards()
+                db.printRequests().syncClearPrintRequests()
+            }
+            File(app.filesDir, "stickers").listFiles()?.forEach { it.delete() }
+            File(app.filesDir, "board_backgrounds").listFiles()?.forEach { it.delete() }
+            app.getSharedPreferences("collection", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_board_id", HOME_BOARD_ID)
+                .apply()
+        }
+    }
+
+    // 로그인 사용자의 닉네임을 서버와 로컬 세션에 반영
+    suspend fun updateNickname(nickname: String): AuthSession = withContext(Dispatchers.IO) {
+        val current = authStore.load() ?: error("로그인이 필요해요.")
+        val updated = api.updateNickname(nickname)
+        val next = current.copy(nickname = updated)
+        authStore.save(next)
+        next
+    }
+
+    // 닉네임으로 사용자 검색
+    suspend fun searchUsersByNickname(query: String): List<SearchUser> = withContext(Dispatchers.IO) {
+        api.searchUsersByNickname(query)
+    }
+
+    // 친구 목록과 요청 상태 조회
+    suspend fun listFriends(): FriendsState = withContext(Dispatchers.IO) {
+        api.listFriends()
+    }
+
+    // 닉네임으로 친구 요청 전송
+    suspend fun sendFriendRequest(nickname: String): String = withContext(Dispatchers.IO) {
+        api.sendFriendRequest(nickname)
+    }
+
+    // 받은 친구 요청 응답
+    suspend fun respondFriendRequest(requestId: String, accept: Boolean) = withContext(Dispatchers.IO) {
+        api.respondFriendRequest(requestId, accept)
+    }
+
+    // 친구 삭제
+    suspend fun removeFriend(friendUserId: String) = withContext(Dispatchers.IO) {
+        api.removeFriend(friendUserId)
+    }
+
+    // 보드 초대 목록 조회
+    suspend fun listBoardInvites(): BoardInvitesState = withContext(Dispatchers.IO) {
+        api.listBoardInvites()
+    }
+
+    // 친구에게 보드 초대 전송
+    suspend fun sendBoardInvite(toUserId: String, boardId: String, boardName: String) = withContext(Dispatchers.IO) {
+        api.sendBoardInvite(toUserId, boardId, boardName)
+    }
+
+    // 받은 보드 초대 응답
+    suspend fun respondBoardInvite(inviteId: String, accept: Boolean) = withContext(Dispatchers.IO) {
+        api.respondBoardInvite(inviteId, accept)
+    }
+
+    // 보드 초대 취소 또는 참여 사용자 제거
+    suspend fun removeBoardInvite(inviteId: String) = withContext(Dispatchers.IO) {
+        api.removeBoardInvite(inviteId)
     }
 
     private suspend fun readRows() = Workspace(

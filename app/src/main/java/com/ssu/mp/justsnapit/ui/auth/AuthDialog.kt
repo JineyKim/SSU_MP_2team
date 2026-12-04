@@ -179,40 +179,101 @@ internal fun AuthDialog(
 }
 
 @Composable
-// 로그인된 사용자 정보 확인, 수동 동기화 및 로그아웃 대화상자 표시
+// 로그인된 사용자 정보 확인, 닉네임 변경, 수동 동기화 및 로그아웃 대화상자 표시
 internal fun AccountDialog(
     session: AuthSession,
-    syncStatus: String,
+    online: Boolean,
     syncBusy: Boolean,
+    onUpdateNickname: suspend (String) -> Unit,
     onRefresh: () -> Unit,
     onLogout: suspend () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var draftNickname by remember(session.nickname) { mutableStateOf(session.nickname) }
+    var savingNickname by remember { mutableStateOf(false) }
+    var nicknameMessage by remember { mutableStateOf<String?>(null) }
+    var nicknameError by remember { mutableStateOf<String?>(null) }
     var loggingOut by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val busyAction = savingNickname || loggingOut
 
     AlertDialog(
-        onDismissRequest = { if (!loggingOut) onDismiss() },
+        onDismissRequest = { if (!busyAction) onDismiss() },
         title = { Text("내 계정") },
         text = {
-            // 계정 정보와 동기화 상태를 세로로 배치
+            // 계정 정보, 닉네임 수정 입력란, 동기화 상태를 세로로 배치
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(session.nickname, color = Lime, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text("@${session.username}", color = Color.LightGray, fontSize = 13.sp)
-                Text("상태: $syncStatus", color = Color.Gray, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
+                Text("@${session.nickname}", color = Lime, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "아이디: ${session.username} · 서버 ${if (online) "ON" else "OFF"}",
+                    color = Color.LightGray,
+                    fontSize = 12.sp
+                )
+                // 닉네임 입력란과 변경 버튼을 가로로 배치
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draftNickname,
+                        onValueChange = { draftNickname = it; nicknameError = null; nicknameMessage = null },
+                        enabled = !busyAction,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        label = { Text("닉네임") },
+                        placeholder = { Text("2~32자 (중복 불가)") }
+                    )
+                    TextButton(
+                        enabled = !busyAction && draftNickname.trim() != session.nickname,
+                        onClick = {
+                            val next = draftNickname.trim()
+                            if (next.length < 2) {
+                                nicknameError = "닉네임은 2자 이상 입력해주세요."
+                                return@TextButton
+                            }
+                            savingNickname = true
+                            nicknameError = null
+                            nicknameMessage = null
+                            scope.launch {
+                                try {
+                                    onUpdateNickname(next)
+                                    nicknameMessage = "닉네임이 변경되었어요."
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: ApiException) {
+                                    nicknameError = e.detail ?: "닉네임을 변경하지 못했어요."
+                                } catch (e: Exception) {
+                                    nicknameError = "서버에 연결할 수 없어요."
+                                } finally {
+                                    savingNickname = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (savingNickname) "저장…" else "변경", color = Lime)
+                    }
+                }
+                nicknameMessage?.let { Text(it, color = Lime, fontSize = 12.sp) }
+                nicknameError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                Spacer(Modifier.height(2.dp))
                 OutlinedButton(
-                    enabled = !syncBusy && !loggingOut,
+                    enabled = !syncBusy && !busyAction,
                     onClick = { onDismiss(); onRefresh() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("지금 서버 동기화", color = Lime)
                 }
+                Text(
+                    "로그아웃하면 이 기기의 로컬 데이터가 초기화되며, 다시 로그인하면 서버 데이터로 복원돼요.",
+                    color = Color.Gray,
+                    fontSize = 11.sp
+                )
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !loggingOut,
+                enabled = !busyAction,
                 onClick = {
                     loggingOut = true
                     scope.launch {
@@ -229,7 +290,7 @@ internal fun AccountDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !loggingOut, onClick = onDismiss) {
+            TextButton(enabled = !busyAction, onClick = onDismiss) {
                 Text("닫기")
             }
         }
