@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +23,7 @@ import com.ssu.mp.justsnapit.data.remote.ApiException
 import com.ssu.mp.justsnapit.data.remote.BoardInvitesState
 import com.ssu.mp.justsnapit.data.remote.FriendsState
 import com.ssu.mp.justsnapit.data.remote.SearchUser
+import com.ssu.mp.justsnapit.data.remote.SharedBoardMember
 import com.ssu.mp.justsnapit.ui.theme.Charcoal
 import com.ssu.mp.justsnapit.ui.theme.Lime
 import kotlinx.coroutines.CancellationException
@@ -136,15 +138,32 @@ internal fun FriendManagerDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            "@${friend.nickname}",
-                                            color = Color.White,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             modifier = Modifier.weight(1f)
-                                        )
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (friend.online) Color(0xFF4ADE80) else Color.Gray)
+                                            )
+                                            Text(
+                                                "@${friend.nickname}",
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                if (friend.online) "ON" else "OFF",
+                                                color = if (friend.online) Color(0xFF4ADE80) else Color.Gray,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                         TextButton(
                                             enabled = !working,
                                             onClick = {
@@ -428,7 +447,7 @@ internal fun BoardInviteDialog(
                                         Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(Color(0xFF172833))
+                                            .background(Color(0xFF2B2C30))
                                             .border(1.dp, Lime.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -529,6 +548,124 @@ internal fun BoardInviteDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(enabled = workingId == null, onClick = onDismiss) {
+                Text("닫기")
+            }
+        }
+    )
+}
+
+@Composable
+// 공유 보드에 참여 중인 사용자 목록을 Owner 최상단 고정으로 표시
+internal fun SharedBoardMembersDialog(
+    boardTitle: String,
+    members: List<SharedBoardMember>,
+    isCurrentUserOwner: Boolean,
+    onRemoveMember: suspend (inviteId: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var removingId by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val ordered = remember(members) { members.sortedByDescending { it.isOwner } }
+
+    AlertDialog(
+        onDismissRequest = { if (removingId == null) onDismiss() },
+        title = { Text("'$boardTitle' 참여자 (${ordered.size})") },
+        text = {
+            // Owner를 맨 위에 고정하고 참여 중인 친구 목록을 세로로 배치
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                LazyColumn(
+                    Modifier.heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(ordered, key = { it.userId }) { member ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (member.isOwner) Color(0xFF2B2C30) else Charcoal)
+                                .border(
+                                    1.dp,
+                                    if (member.isOwner) Lime.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.12f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (member.online) Color(0xFF4ADE80) else Color.Gray)
+                                )
+                                Text(
+                                    "@${member.nickname}",
+                                    color = if (member.isOwner) Lime else Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (member.isOwner) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (member.isOwner) {
+                                    Text(
+                                        "Owner",
+                                        color = Color.Black,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Lime)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    if (member.online) "ON" else "OFF",
+                                    color = if (member.online) Color(0xFF4ADE80) else Color.Gray,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (isCurrentUserOwner && !member.isOwner && member.inviteId.isNotBlank()) {
+                                TextButton(
+                                    enabled = removingId == null,
+                                    onClick = {
+                                        removingId = member.inviteId
+                                        error = null
+                                        scope.launch {
+                                            try {
+                                                onRemoveMember(member.inviteId)
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                error = "참여자를 제거하지 못했어요."
+                                            } finally {
+                                                removingId = null
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (removingId == member.inviteId) "제거 중…" else "제거",
+                                        color = Color(0xFFFF9B9B),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(enabled = removingId == null, onClick = onDismiss) {
                 Text("닫기")
             }
         }

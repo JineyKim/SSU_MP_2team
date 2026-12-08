@@ -20,17 +20,21 @@ import androidx.compose.ui.unit.sp
 import com.ssu.mp.justsnapit.data.Board
 import com.ssu.mp.justsnapit.data.BoardDeleteAction
 import com.ssu.mp.justsnapit.data.BoardDeleteInfo
+import com.ssu.mp.justsnapit.data.remote.SharedBoardSummary
 import com.ssu.mp.justsnapit.ui.theme.Charcoal
 import com.ssu.mp.justsnapit.ui.theme.Lime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-// 태그 기반 보드 목록 조회, 전환, 생성, 이름 수정, 배경 변경 및 삭제 화면 표시
-internal fun BoardManager(
+// 태그 기반 보드와 참여 중인 공동 보드 목록 조회·전환·생성·편집·배경·삭제 화면 표시
+internal fun BoardManage
     boards: List<Board>,
     activeBoardId: String,
+    sharedBoards: List<SharedBoardSummary>,
+    activeSharedKey: String?,
     onSelect: (Board) -> Unit,
+    onSelectShared: (SharedBoardSummary) -> Unit,
     onCreate: suspend (String) -> Unit,
     onRename: suspend (Board, String) -> Unit,
     onEditBackground: (Board) -> Unit,
@@ -94,20 +98,20 @@ internal fun BoardManager(
                 fontSize = 12.sp
             )
             Spacer(Modifier.height(12.dp))
-            // 등록된 보드 목록을 세로로 스크롤 표시
+            // 등록된 개인 보드와 수락된 공동 보드 목록을 세로로 스크롤 표시
             LazyColumn(
                 Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(boards, key = { it.id }) { board ->
-                    val selected = board.id == activeBoardId
+                    val selected = activeSharedKey == null && board.id == activeBoardId
                     val displayName = if (board.isDefault) board.name else "#${board.name}"
                     // 개별 보드 선택 영역과 배경·편집·삭제 버튼 가로 배치
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(if (selected) Color(0xFF172833) else Charcoal)
+                            .background(if (selected) Color(0xFF2B2C30) else Charcoal)
                             .border(
                                 width = if (selected) 1.5.dp else 1.dp,
                                 color = if (selected) Lime else Color.White.copy(alpha = 0.12f),
@@ -185,6 +189,59 @@ internal fun BoardManager(
                             ) {
                                 Text("삭제", color = Color(0xFFFF9B9B), fontSize = 12.sp)
                             }
+                        }
+                    }
+                }
+                if (sharedBoards.isNotEmpty()) {
+                    item {
+                        Text(
+                            "공동 보드",
+                            color = Lime,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                    items(sharedBoards, key = { "shared_${it.key}" }) { shared ->
+                        val selected = activeSharedKey == shared.key
+                        val title = if (shared.isDefault) shared.boardName else "#${shared.boardName}"
+                        // 초대받아 참여 중인 공동 보드 항목을 가로로 배치
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (selected) Color(0xFF2B2C30) else Charcoal)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) Lime else Color.White.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(18.dp)
+                                )
+                                .clickable(enabled = !submitting) { onSelectShared(shared) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    title,
+                                    color = if (selected) Lime else Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "@${shared.ownerNickname} · 참여 ${shared.memberCount}명",
+                                    color = Color.LightGray,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                if (selected) "열림" else "공유",
+                                color = Lime,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -505,7 +562,7 @@ internal fun StickerTagsDialog(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (checked) Color(0xFF172833) else Charcoal)
+                                    .background(if (checked) Color(0xFF2B2C30) else Charcoal)
                                     .border(
                                         1.dp,
                                         if (checked) Lime else Color.White.copy(alpha = 0.12f),

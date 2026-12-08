@@ -2,9 +2,9 @@ package com.ssu.mp.justsnapit.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val SkyBlue = Color(0xFF7DD3FC)
-val SkyTint = Color(0xFF172833)
-val Lime = SkyBlue
+val SoftWhite = Color(0xFFF2F2F5)
+val SoftTint = Color(0xFF2B2C30)
+val Lime = SoftWhite
 val Charcoal = Color(0xFF282828)
 
 val Purple80 = Color(0xFFD0BCFF)

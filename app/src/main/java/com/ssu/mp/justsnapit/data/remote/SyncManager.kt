@@ -1,6 +1,8 @@
 package com.ssu.mp.justsnapit.data.remote
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import androidx.room.withTransaction
 import com.ssu.mp.justsnapit.data.*
@@ -14,6 +16,21 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.security.SecureRandom
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+data class SharedBoardLoaded(
+    val ownerUserId: String,
+    val ownerNickname: String,
+    val board: Board,
+    val backgroundBitmap: Bitmap?,
+    val members: List<SharedBoardMember>,
+    val stickers: List<Sticker>,
+    val addedByMap: Map<String, String> = emptyMap()
+)
 
 // 로그인 사용자 기준으로 Room DB와 Azure 서버 간 스냅샷·이미지 동기화 처리
 internal class SyncManager(
@@ -120,6 +137,159 @@ internal class SyncManager(
     suspend fun removeBoardInvite(inviteId: String) = withContext(Dispatchers.IO) {
         api.removeBoardInvite(inviteId)
     }
+
+    // 내가 참여 중인 공동 보드 목록 조회
+    suspend fun listSharedBoards(): List<SharedBoardSummary> = withContext(Dispatchers.IO) {
+        api.listSharedBoards()
+    }
+
+    // 공동 보드 캐시 파일 경로 반환
+    private fun sharedCacheFile(ownerUserId: String, kind: String, filename: String): File =
+        File(File(File(File(app.filesDir, "shared_cache"), ownerUserId), kind), filename)
+
+    // 공동 보드의 정보, 참여자, 배경 및 스티커 이미지를 로드
+    suspend fun loadSharedBoard(ownerUserId: String, boardId: String): SharedBoardLoaded = withContext(Dispatchers.IO) {
+        val payload = api.readSharedBoard(ownerUserId, boardId)
+        val board = Board(
+            id = payload.boardId,
+            name = payload.boardName,
+            created = payload.boardCreatedAt,
+            isDefault = payload.isDefault,
+            backgroundType = payload.backgroundType,
+            backgroundValue = payload.backgroundValue
+        )
+        val bgBitmap = if (board.backgroundType == BG_TYPE_IMAGE && board.backgroundValue.isNotBlank()) {
+            val bgFile = sharedCacheFile(ownerUserId, "board_backgrounds", board.backgroundValue)
+            if (!bgFile.isFile) {
+                runCatching {
+                    api.downloadSharedImage(ownerUserId, boardId, ImageRef("board_backgrounds", board.backgroundValue), bgFile)
+                }
+            }
+            if (bgFile.isFile) {
+                BitmapFactory.decodeFile(
+                    bgFile.path,
+                    BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inScaled = false
+                    }
+                )
+            } else null
+        } else null
+
+        val stickers = buildList {
+            for (dto in payload.stickers) {
+                val imgFile = sharedCacheFile(ownerUserId, "stickers", dto.imageName)
+                if (!imgFile.isFile) {
+                    runCatching {
+                        api.downloadSharedImage(ownerUserId, boardId, ImageRef("stickers", dto.imageName), imgFile)
+                    }
+                }
+                if (!imgFile.isFile) continue
+                val bmp = BitmapFactory.decodeFile(imgFile.path) ?: continue
+                add(
+                    Sticker(
+                        id = dto.id,
+                        bitmap = bmp,
+                        created = dto.createdAt,
+                        title = dto.title,
+                        memo = dto.memo,
+                        placement = StickerPlacement(
+                            fixed = dto.fixed,
+                            x = dto.posX,
+                            y = dto.posY,
+                            scale = dto.scale,
+                            rotation = dto.rotation,
+                            zIndex = dto.zIndex
+                        )
+                    )
+                )
+            }
+        }
+        SharedBoardLoaded(
+            ownerUserId = payload.ownerUserId,
+            ownerNickname = payload.ownerNickname,
+            board = board,
+            backgroundBitmap = bgBitmap,
+            members = payload.members,
+            stickers = stickers,
+            addedByMap = payload.stickers
+                .filter { it.addedByNickname.isNotBlank() }
+                .associate { it.id to it.addedByNickname }
+        )
+    }
+
+    // 지정한 보드의 스티커별 추가 작성자 닉네임 매핑 조회
+    suspend fun loadSharedAddedByMap(ownerUserId: String, boardId: String): Map<String, String> =
+        withContext(Dispatchers.IO) {
+            api.readSharedBoard(ownerUserId, boardId).stickers
+                .filter { it.addedByNickname.isNotBlank() }
+                .associate { it.id to it.addedByNickname }
+        }
+
+    // 서버 revision이 로컬 기준보다 증가한 경우에만 최신 스냅샷을 당겨와 반영
+    suspend fun pullIfRemoteChanged(): Boolean = withContext(Dispatchers.IO) {
+        if (!enabled) return@withContext false
+        val savedRev = loadBaseline()?.revision ?: -1L
+        val remoteRev = api.getSnapshot().revision
+        if (remoteRev <= savedRev) return@withContext false
+        sync(pull = true)
+    }
+
+    // 공동 보드에 새 스티커 이미지를 업로드하고 메타데이터를 추가
+    suspend fun addStickerToSharedBoard(
+        ownerUserId: String,
+        boardId: String,
+        bitmap: Bitmap,
+        currentCount: Int
+    ): Sticker = withContext(Dispatchers.IO) {
+        val created = System.currentTimeMillis()
+        val ts = DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.ROOT)
+            .withZone(ZoneOffset.UTC)
+            .format(Instant.ofEpochMilli(created))
+        val suffix = String.format(Locale.ROOT, "%08x", SecureRandom().nextInt())
+        val id = "SnappedAt$ts-UTC-$suffix"
+        val filename = "$id.png"
+        val cacheFile = sharedCacheFile(ownerUserId, "stickers", filename)
+        cacheFile.parentFile?.mkdirs()
+        try {
+            cacheFile.outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "이미지를 저장하지 못했어요." }
+            }
+            api.uploadSharedStickerImage(ownerUserId, boardId, filename, cacheFile)
+            val title = "Snap ${currentCount + 1}"
+            api.addSharedSticker(ownerUserId, boardId, id, filename, created, title)
+            Sticker(id = id, bitmap = bitmap, created = created, title = title)
+        } catch (error: Exception) {
+            cacheFile.delete()
+            throw error
+        }
+    }
+
+    // 공동 보드 스티커의 핀 고정 및 배치 정보를 서버에 저장
+    suspend fun updateSharedPlacement(
+        ownerUserId: String,
+        boardId: String,
+        stickerId: String,
+        placement: StickerPlacement
+    ) = withContext(Dispatchers.IO) {
+        api.updateSharedPlacement(
+            ownerUserId = ownerUserId,
+            boardId = boardId,
+            stickerId = stickerId,
+            fixed = placement.fixed,
+            posX = placement.x.coerceIn(0f, 1f),
+            posY = placement.y.coerceIn(0f, 1f),
+            scale = placement.scale.coerceIn(0.45f, 2.6f),
+            rotation = placement.rotation,
+            zIndex = placement.zIndex
+        )
+    }
+
+    // 공동 보드 스티커의 메모를 서버에 저장
+    suspend fun updateSharedMemo(ownerUserId: String, boardId: String, stickerId: String, memo: String) =
+        withContext(Dispatchers.IO) {
+            api.updateSharedMemo(ownerUserId, boardId, stickerId, memo)
+        }
 
     private suspend fun readRows() = Workspace(
         db.stickers().syncReadStickers(), db.boards().syncReadBoards(),

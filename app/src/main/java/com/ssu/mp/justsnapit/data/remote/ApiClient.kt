@@ -16,7 +16,7 @@ import java.util.UUID
 internal class ApiException(val code: Int, val detail: String? = null) : IOException(detail ?: "HTTP $code")
 
 data class SearchUser(val id: String, val nickname: String)
-data class FriendUser(val id: String, val userId: String, val nickname: String)
+data class FriendUser(val id: String, val userId: String, val nickname: String, val online: Boolean = false)
 data class FriendsState(
     val friends: List<FriendUser> = emptyList(),
     val incoming: List<FriendUser> = emptyList(),
@@ -31,11 +31,61 @@ data class BoardInvite(
     val boardId: String,
     val boardName: String,
     val status: String,
-    val createdAt: Long
+    val createdAt: Long,
+    val fromOnline: Boolean = false,
+    val toOnline: Boolean = false
 )
 data class BoardInvitesState(
     val incoming: List<BoardInvite> = emptyList(),
     val outgoing: List<BoardInvite> = emptyList()
+)
+data class SharedBoardSummary(
+    val inviteId: String,
+    val ownerUserId: String,
+    val ownerNickname: String,
+    val boardId: String,
+    val boardName: String,
+    val isDefault: Boolean,
+    val backgroundType: String,
+    val backgroundValue: String,
+    val memberCount: Int
+) {
+    // 소유자와 보드 식별자를 결합한 고유 키 반환
+    val key: String get() = "$ownerUserId:$boardId"
+}
+data class SharedBoardMember(
+    val userId: String,
+    val nickname: String,
+    val isOwner: Boolean,
+    val inviteId: String,
+    val online: Boolean = false
+)
+internal data class SharedStickerDto(
+    val id: String,
+    val imageName: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val title: String,
+    val memo: String,
+    val addedByNickname: String,
+    val fixed: Boolean,
+    val posX: Float,
+    val posY: Float,
+    val scale: Float,
+    val rotation: Float,
+    val zIndex: Int
+)
+internal data class SharedBoardPayload(
+    val ownerUserId: String,
+    val ownerNickname: String,
+    val boardId: String,
+    val boardName: String,
+    val boardCreatedAt: Long,
+    val isDefault: Boolean,
+    val backgroundType: String,
+    val backgroundValue: String,
+    val members: List<SharedBoardMember>,
+    val stickers: List<SharedStickerDto>
 )
 
 internal data class ImageRef(val kind: String, val filename: String) {
@@ -204,7 +254,14 @@ internal class ApiClient(
             return buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    add(FriendUser(o.getString("id"), o.getString("userId"), o.getString("nickname")))
+                    add(
+                        FriendUser(
+                            id = o.getString("id"),
+                            userId = o.getString("userId"),
+                            nickname = o.getString("nickname"),
+                            online = o.optBoolean("online", false)
+                        )
+                    )
                 }
             }
         }
@@ -249,7 +306,9 @@ internal class ApiClient(
                             boardId = o.getString("boardId"),
                             boardName = o.getString("boardName"),
                             status = o.getString("status"),
-                            createdAt = o.getLong("createdAt")
+                            createdAt = o.getLong("createdAt"),
+                            fromOnline = o.optBoolean("fromOnline", false),
+                            toOnline = o.optBoolean("toOnline", false)
                         )
                     )
                 }
@@ -278,6 +337,196 @@ internal class ApiClient(
     // 보드 관리자가 초대했거나 참여 중인 사용자를 제거
     fun removeBoardInvite(inviteId: String) {
         deleteRequest("/board-invites/$inviteId")
+    }
+
+    // 인증된 PUT 요청으로 JSON 본문을 전송
+    private fun putJson(path: String, payload: JSONObject): JSONObject {
+        val body = payload.toString().toByteArray(Charsets.UTF_8)
+        val conn = connection(path, "PUT", requireAuth = true)
+        try {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setFixedLengthStreamingMode(body.size)
+            conn.outputStream.use { it.write(body) }
+            checkResponse(conn)
+            val raw = conn.inputStream.readLimited(65536).toString(Charsets.UTF_8)
+            return if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // 내가 수락해 참여 중인 공동 보드 목록 조회
+    fun listSharedBoards(): List<SharedBoardSummary> {
+        val arr = getJson("/shared-boards").optJSONArray("sharedBoards") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    SharedBoardSummary(
+                        inviteId = o.getString("inviteId"),
+                        ownerUserId = o.getString("ownerUserId"),
+                        ownerNickname = o.getString("ownerNickname"),
+                        boardId = o.getString("boardId"),
+                        boardName = o.getString("boardName"),
+                        isDefault = o.optInt("isDefault", 0) != 0 || o.optBoolean("isDefault", false),
+                        backgroundType = o.optString("backgroundType", "preset"),
+                        backgroundValue = o.optString("backgroundValue", "cream_dot"),
+                        memberCount = o.optInt("memberCount", 2)
+                    )
+                )
+            }
+        }
+    }
+
+    // 지정한 공동 보드의 보드 정보, 참여자 목록 및 스티커·배치 조회
+    fun readSharedBoard(ownerUserId: String, boardId: String): SharedBoardPayload {
+        val json = getJson("/shared-boards/$ownerUserId/$boardId")
+        val b = json.getJSONObject("board")
+        val memberArr = json.optJSONArray("members")
+        val members = buildList {
+            if (memberArr != null) {
+                for (i in 0 until memberArr.length()) {
+                    val m = memberArr.getJSONObject(i)
+                    add(
+                        SharedBoardMember(
+                            userId = m.getString("userId"),
+                            nickname = m.getString("nickname"),
+                            isOwner = m.optBoolean("isOwner", false),
+                            inviteId = m.optString("inviteId", ""),
+                            online = m.optBoolean("online", false)
+                        )
+                    )
+                }
+            }
+        }
+        val stickerArr = json.optJSONArray("stickers")
+        val stickers = buildList {
+            if (stickerArr != null) {
+                for (i in 0 until stickerArr.length()) {
+                    val s = stickerArr.getJSONObject(i)
+                    add(
+                        SharedStickerDto(
+                            id = s.getString("id"),
+                            imageName = s.getString("imageName"),
+                            createdAt = s.getLong("createdAt"),
+                            updatedAt = s.getLong("updatedAt"),
+                            title = s.getString("title"),
+                            memo = s.optString("memo", ""),
+                            addedByNickname = s.optString("addedByNickname", ""),
+                            fixed = s.optInt("fixed", 0) != 0 || s.optBoolean("fixed", false),
+                            posX = s.optDouble("posX", 0.5).toFloat(),
+                            posY = s.optDouble("posY", 0.5).toFloat(),
+                            scale = s.optDouble("scale", 1.0).toFloat(),
+                            rotation = s.optDouble("rotation", 0.0).toFloat(),
+                            zIndex = s.optInt("zIndex", 0)
+                        )
+                    )
+                }
+            }
+        }
+        return SharedBoardPayload(
+            ownerUserId = json.getString("ownerUserId"),
+            ownerNickname = json.getString("ownerNickname"),
+            boardId = b.getString("id"),
+            boardName = b.getString("name"),
+            boardCreatedAt = b.optLong("createdAt", 0L),
+            isDefault = b.optBoolean("isDefault", false),
+            backgroundType = b.optString("backgroundType", "preset"),
+            backgroundValue = b.optString("backgroundValue", "cream_dot"),
+            members = members,
+            stickers = stickers
+        )
+    }
+
+    // 공동 보드의 스티커 또는 배경 이미지를 로컬 캐시로 다운로드
+    fun downloadSharedImage(ownerUserId: String, boardId: String, ref: ImageRef, destination: File) {
+        val conn = connection("/shared-boards/$ownerUserId/$boardId/images/${ref.kind}/${ref.filename}", "GET")
+        var tmp: File? = null
+        try {
+            conn.setRequestProperty("Accept", "image/*")
+            checkResponse(conn)
+            val raw = conn.inputStream.readLimited(maxImage)
+            check(raw.isNotEmpty()) { "Empty image" }
+            val parent = requireNotNull(destination.parentFile)
+            check(parent.isDirectory || parent.mkdirs())
+            val output = File.createTempFile(".shared-", ".tmp", parent)
+            tmp = output
+            output.writeBytes(raw)
+            Files.move(output.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            tmp?.delete()
+            conn.disconnect()
+        }
+    }
+
+    // 공동 보드에 추가할 스티커 PNG 파일을 소유자 저장소에 업로드
+    fun uploadSharedStickerImage(ownerUserId: String, boardId: String, filename: String, file: File) {
+        require(file.isFile && file.length() in 1L..maxImage.toLong()) { "Missing or oversized local image" }
+        val boundary = "Snap${UUID.randomUUID().toString().replace("-", "")}"
+        val prefix = ("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n" +
+            "Content-Type: image/png\r\n\r\n").toByteArray(Charsets.UTF_8)
+        val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val conn = connection("/shared-boards/$ownerUserId/$boardId/images/stickers/$filename", "PUT")
+        try {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            conn.setFixedLengthStreamingMode(prefix.size.toLong() + file.length() + suffix.size)
+            conn.outputStream.use { out ->
+                out.write(prefix)
+                file.inputStream().use { it.copyTo(out) }
+                out.write(suffix)
+            }
+            checkResponse(conn)
+            conn.inputStream.readLimited(65536)
+        } finally { conn.disconnect() }
+    }
+
+    // 공동 보드에 새 스티커 메타데이터 등록
+    fun addSharedSticker(ownerUserId: String, boardId: String, id: String, imageName: String, createdAt: Long, title: String) {
+        postJson(
+            "/shared-boards/$ownerUserId/$boardId/stickers",
+            JSONObject()
+                .put("id", id)
+                .put("imageName", imageName)
+                .put("createdAt", createdAt)
+                .put("updatedAt", createdAt)
+                .put("title", title)
+                .put("memo", ""),
+            requireAuth = true
+        )
+    }
+
+    // 공동 보드 스티커의 핀 고정 및 위치·크기·회전·순서 저장
+    fun updateSharedPlacement(
+        ownerUserId: String,
+        boardId: String,
+        stickerId: String,
+        fixed: Boolean,
+        posX: Float,
+        posY: Float,
+        scale: Float,
+        rotation: Float,
+        zIndex: Int
+    ) {
+        putJson(
+            "/shared-boards/$ownerUserId/$boardId/stickers/$stickerId/placement",
+            JSONObject()
+                .put("fixed", fixed)
+                .put("posX", posX.toDouble())
+                .put("posY", posY.toDouble())
+                .put("scale", scale.toDouble())
+                .put("rotation", rotation.toDouble())
+                .put("zIndex", zIndex)
+        )
+    }
+
+    // 공동 보드 스티커의 메모 수정
+    fun updateSharedMemo(ownerUserId: String, boardId: String, stickerId: String, memo: String) {
+        putJson(
+            "/shared-boards/$ownerUserId/$boardId/stickers/$stickerId/memo",
+            JSONObject().put("memo", memo)
+        )
     }
 
     // 현재 로그인 사용자의 최신 서버 스냅샷 조회

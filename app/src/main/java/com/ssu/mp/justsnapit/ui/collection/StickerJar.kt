@@ -1,6 +1,9 @@
 package com.ssu.mp.justsnapit.ui.collection
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -8,7 +11,11 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.view.Surface
 import android.view.WindowManager
+import androidx.core.graphics.createBitmap
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,10 +52,34 @@ import com.ssu.mp.justsnapit.ui.components.SnapIcon
 import com.ssu.mp.justsnapit.ui.theme.Charcoal
 import com.ssu.mp.justsnapit.ui.theme.Lime
 
+private val FriendHighlightGreen = Color(0xFF22C55E)
+
+// 친구가 최근 추가한 스티커 외곽에 눈에 띄는 초록색 윤곽선 비트맵 생성
+private fun greenHighlightedBitmap(source: Bitmap): Bitmap {
+    val border = max(8, (max(source.width, source.height) * 0.022f).toInt())
+    val result = createBitmap(source.width + border * 2, source.height + border * 2)
+    val canvas = Canvas(result)
+    val mask = source.extractAlpha()
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(34, 197, 94) }
+    for (degree in 0 until 360 step 15) {
+        val rad = Math.toRadians(degree.toDouble())
+        canvas.drawBitmap(
+            mask,
+            border + (cos(rad) * border).toFloat(),
+            border + (sin(rad) * border).toFloat(),
+            paint
+        )
+    }
+    canvas.drawBitmap(source, border.toFloat(), border.toFloat(), null)
+    mask.recycle()
+    return result
+}
+
 @Composable
 // 보드 영역에 스티커를 표시하고 기울기 중력, 스티커 간 충돌, 핀 고정·해제, 배치 변형 및 태그 편집 호출을 처리
 internal fun StickerJar(
     stickers: List<Sticker>,
+    friendBadges: Map<String, String> = emptyMap(),
     pinMode: Boolean,
     selectedPinnedId: String?,
     onSelect: (Sticker) -> Unit,
@@ -135,6 +166,7 @@ internal fun StickerJar(
 
                 val activeBodies = unfixed.mapIndexed { index, sticker ->
                     val body = bodies.getOrPut(sticker.id) { StickerPhysics() }
+                    body.scale = sticker.placement.scale
                     body.place(bounds.width.toFloat(), size, index)
                     body
                 }
@@ -181,6 +213,10 @@ internal fun StickerJar(
             key(sticker.id) {
                 // 터치 시 메모와 배치 정보가 반영된 최신 스티커 객체 참조
                 val currentSticker by rememberUpdatedState(sticker)
+                val friendAuthor = friendBadges[sticker.id]
+                val displayBitmap = remember(sticker.id, friendAuthor != null) {
+                    if (friendAuthor != null) greenHighlightedBitmap(sticker.bitmap) else sticker.bitmap
+                }
                 val isFixed = sticker.placement.fixed
                 val isSelectedPinned = pinMode && isFixed && selectedPinnedId == sticker.id
 
@@ -244,49 +280,64 @@ internal fun StickerJar(
                             }
                     ) {
                         Image(
-                            bitmap = sticker.bitmap.asImageBitmap(),
+                            bitmap = displayBitmap.asImageBitmap(),
                             contentDescription = sticker.title,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit
                         )
-                        // 핀 모드에서는 고정된 스티커 상단에 핀 표시 배지 노출
-                        if (pinMode) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.TopCenter)
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Lime)
-                                    .border(1.dp, Color.Black, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                SnapIcon("📍", Color.Black, 13)
-                            }
+                        // 친구가 5분 이내에 추가한 스티커에 친구 닉네임 배지 함께 표시
+                        friendAuthor?.let { author ->
+                            Text(
+                                "@$author",
+                                color = Color.Black,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(FriendHighlightGreen)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                        // 고정된 스티커 상단에 핀 표시 배지 상시 노출
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Lime)
+                                .border(1.dp, Color.Black, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SnapIcon("📍", Color.Black, 13)
                         }
                     }
                 } else {
+                    val stickerScale = sticker.placement.scale
+                    val effSizePx = size * stickerScale
                     val body = bodies.getOrPut(sticker.id) {
                         StickerPhysics().also {
+                            it.scale = stickerScale
                             if (bounds.width > 0) it.place(bounds.width.toFloat(), size, index)
                         }
-                    }
-                    Image(
-                        bitmap = sticker.bitmap.asImageBitmap(),
-                        contentDescription = sticker.title,
+                    }.also { it.scale = stickerScale }
+                    // 비고정 스티커 이미지와 친구 닉네임 배지를 함께 이동·회전되도록 묶어 배치
+                    Box(
                         modifier = Modifier
                             .zIndex(sticker.placement.zIndex.toFloat())
-                            .size(112.dp)
+                            .size(112.dp * stickerScale)
                             .graphicsLayer {
                                 translationX = body.x
                                 translationY = body.y
                                 rotationZ = body.angle
                             }
-                            .pointerInput(sticker.id, bounds, pinMode) {
+                            .pointerInput(sticker.id, bounds, pinMode, stickerScale) {
                                 detectTapGestures(
                                     onTap = {
                                         if (pinMode) {
-                                            val relX = if (bounds.width > size) (body.x / (bounds.width - size)).coerceIn(0f, 1f) else 0.5f
-                                            val relY = if (bounds.height > size) (body.y / (bounds.height - size)).coerceIn(0f, 1f) else 0.5f
+                                            val relX = if (bounds.width > effSizePx) (body.x / (bounds.width - effSizePx)).coerceIn(0f, 1f) else 0.5f
+                                            val relY = if (bounds.height > effSizePx) (body.y / (bounds.height - effSizePx)).coerceIn(0f, 1f) else 0.5f
                                             currentOnTogglePin(currentSticker, relX, relY)
                                         } else {
                                             currentOnSelect(currentSticker)
@@ -306,9 +357,30 @@ internal fun StickerJar(
                                     change.consume()
                                     body.dragBy(delta.x, delta.y, bounds.width.toFloat(), bounds.height.toFloat(), size)
                                 }
-                            },
-                        contentScale = ContentScale.Fit
-                    )
+                            }
+                    ) {
+                        Image(
+                            bitmap = displayBitmap.asImageBitmap(),
+                            contentDescription = sticker.title,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit
+                        )
+                        // 친구가 5분 이내에 추가한 스티커와 함께 움직이는 친구 이름 배지 표시
+                        friendAuthor?.let { author ->
+                            Text(
+                                "@$author",
+                                color = Color.Black,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(FriendHighlightGreen)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
