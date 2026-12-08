@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -77,10 +78,11 @@ internal fun BoardBackgroundLayer(
                 bitmap = photoBitmap.asImageBitmap(),
                 contentDescription = "보드 배경 사진",
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High
             )
-            // 스티커 시인성을 위해 사진 위에 옅은 어둠 레이어 겹침
-            Box(Modifier.fillMaxSize().background(Color(0x26000000)))
+            // 스티커 시인성을 위해 사진 위에 아주 옅은 어둠 레이어 겹침
+            Box(Modifier.fillMaxSize().background(Color(0x14000000)))
         }
         return
     }

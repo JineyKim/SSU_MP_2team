@@ -12,6 +12,9 @@ import com.ssu.mp.justsnapit.data.remote.AuthSession
 import com.ssu.mp.justsnapit.data.remote.AuthStore
 import com.ssu.mp.justsnapit.data.remote.BoardInvitesState
 import com.ssu.mp.justsnapit.data.remote.FriendsState
+import com.ssu.mp.justsnapit.data.remote.SharedBoardLoaded
+import com.ssu.mp.justsnapit.data.remote.SharedBoardMember
+import com.ssu.mp.justsnapit.data.remote.SharedBoardSummary
 import com.ssu.mp.justsnapit.data.remote.SyncManager
 import com.ssu.mp.justsnapit.data.remote.ApiException
 import kotlinx.coroutines.CancellationException
@@ -52,6 +55,7 @@ import com.ssu.mp.justsnapit.ui.editor.StickerEditor
 import com.ssu.mp.justsnapit.ui.print.PrintRequestScreen
 import com.ssu.mp.justsnapit.ui.social.BoardInviteDialog
 import com.ssu.mp.justsnapit.ui.social.FriendManagerDialog
+import com.ssu.mp.justsnapit.ui.social.SharedBoardMembersDialog
 import com.ssu.mp.justsnapit.ui.theme.Lime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -71,9 +75,14 @@ fun SnapApp() {
     var showFriendsDialog by rememberSaveable { mutableStateOf(false) }
     var friendsInitialTab by remember { mutableIntStateOf(0) }
     var showShareDialog by rememberSaveable { mutableStateOf(false) }
+    var showMembersDialog by rememberSaveable { mutableStateOf(false) }
     var socialLoading by remember { mutableStateOf(false) }
     var friendsState by remember { mutableStateOf(FriendsState()) }
     var invitesState by remember { mutableStateOf(BoardInvitesState()) }
+    var sharedBoards by remember { mutableStateOf<List<SharedBoardSummary>>(emptyList()) }
+    var activeShared by remember { mutableStateOf<SharedBoardLoaded?>(null) }
+    var stickerAuthorMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var cloudOnline by remember { mutableStateOf(false) }
     var refreshingCloud by remember { mutableStateOf(false) }
     var boards by remember { mutableStateOf(emptyList<Board>()) }
@@ -100,8 +109,35 @@ fun SnapApp() {
     var error by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
 
-    val currentBoard = remember(boards, activeBoardId) {
-        boards.firstOrNull { it.id == activeBoardId } ?: boards.firstOrNull()
+    val currentBoard = remember(boards, activeBoardId, activeShared) {
+        activeShared?.board ?: boards.firstOrNull { it.id == activeBoardId } ?: boards.firstOrNull()
+    }
+    val activeBoardMembers = remember(activeShared, authSession, activeBoardId, invitesState) {
+        val shared = activeShared
+        if (shared != null) {
+            shared.members
+        } else {
+            val session = authSession
+            if (session == null) emptyList()
+            else {
+                val accepted = invitesState.outgoing.filter { it.boardId == activeBoardId && it.status == "accepted" }
+                if (accepted.isEmpty()) emptyList()
+                else listOf(SharedBoardMember(session.userId, session.nickname, isOwner = true, inviteId = "", online = cloudOnline)) +
+                    accepted.map { SharedBoardMember(it.toUserId, it.toNickname, isOwner = false, inviteId = it.id, online = it.toOnline) }
+            }
+        }
+    }
+    val friendHighlightBadges = remember(stickers, stickerAuthorMap, authSession?.nickname, nowMillis) {
+        val myNick = authSession?.nickname.orEmpty()
+        val windowMs = 5 * 60 * 1000L
+        buildMap {
+            for (s in stickers) {
+                val author = stickerAuthorMap[s.id].orEmpty()
+                if (author.isNotBlank() && author != myNick && (nowMillis - s.created) in 0L..windowMs) {
+                    put(s.id, author)
+                }
+            }
+        }
     }
     val backgroundEditingBoard = remember(boards, backgroundEditingBoardId) {
         boards.firstOrNull { it.id == backgroundEditingBoardId }
@@ -131,13 +167,14 @@ fun SnapApp() {
         }
     }
 
-    // 친구 목록과 보드 초대 목록을 서버에서 새로 조회
+    // 친구 목록, 보드 초대 목록 및 수락된 공동 보드 목록을 서버에서 새로 조회
     suspend fun refreshSocial() {
         if (!cloud.enabled) return
         socialLoading = true
         try {
             friendsState = cloud.listFriends()
             invitesState = cloud.listBoardInvites()
+            sharedBoards = cloud.listSharedBoards()
             cloudOnline = true
         } catch (e: CancellationException) {
             throw e
@@ -157,6 +194,33 @@ fun SnapApp() {
             error = "서버에 연결할 수 없어요."
         } finally {
             socialLoading = false
+        }
+    }
+
+    // 선택한 공동 보드의 배경, 스티커 및 참여자 목록을 서버에서 불러와 전환
+    fun openSharedBoard(summary: SharedBoardSummary) {
+        scope.launch {
+            busy = true
+            try {
+                val loadedShared = cloud.loadSharedBoard(summary.ownerUserId, summary.boardId)
+                activeShared = loadedShared
+                stickers = loadedShared.stickers
+                stickerAuthorMap = loadedShared.addedByMap
+                nowMillis = System.currentTimeMillis()
+                boardBackgroundBitmap = loadedShared.backgroundBitmap
+                selected = null
+                pinMode = false
+                selectedPinnedId = null
+                managingBoards = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                error = e.detail ?: "공동 보드를 열지 못했어요."
+            } catch (e: Exception) {
+                error = "공동 보드를 열지 못했어요."
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -206,15 +270,45 @@ fun SnapApp() {
         }
     }
 
-    // 로그인 상태일 때 10초마다 받은 친구 요청과 보드 초대를 백그라운드로 갱신
+    // 로그인 상태일 때 5초마다 친구 온라인 상태·초대·공동 보드 실시간 변경을 자동 반영
     LaunchedEffect(loaded, authSession?.token) {
         if (!loaded || authSession == null) return@LaunchedEffect
         while (true) {
+            nowMillis = System.currentTimeMillis()
             runCatching {
                 friendsState = cloud.listFriends()
                 invitesState = cloud.listBoardInvites()
+                sharedBoards = cloud.listSharedBoards()
+                val shared = activeShared
+                val canAutoUpdate = !pinMode && editing == null && !busy && !refreshingCloud && selected == null
+                if (shared != null && canAutoUpdate) {
+                    val latest = cloud.loadSharedBoard(shared.ownerUserId, shared.board.id)
+                    activeShared = latest
+                    stickerAuthorMap = latest.addedByMap
+                    val sameMeta = stickers.size == latest.stickers.size &&
+                        stickers.zip(latest.stickers).all { (a, b) ->
+                            a.id == b.id && a.memo == b.memo && a.placement == b.placement
+                        }
+                    if (!sameMeta) {
+                        stickers = latest.stickers
+                    }
+                    if (latest.backgroundBitmap != null && boardBackgroundBitmap == null) {
+                        boardBackgroundBitmap = latest.backgroundBitmap
+                    }
+                } else if (shared == null && canAutoUpdate && !managingBoards && !printing) {
+                    val session = authSession
+                    val hasAcceptedMembers = invitesState.outgoing.any {
+                        it.boardId == activeBoardId && it.status == "accepted"
+                    }
+                    if (session != null && hasAcceptedMembers) {
+                        if (cloud.pullIfRemoteChanged()) {
+                            reloadWorkspace()
+                        }
+                        stickerAuthorMap = cloud.loadSharedAddedByMap(session.userId, activeBoardId)
+                    }
+                }
             }
-            delay(10000)
+            delay(5000)
         }
     }
 
@@ -262,8 +356,10 @@ fun SnapApp() {
         }
     }
 
-    LaunchedEffect(currentBoard?.id, currentBoard?.backgroundType, currentBoard?.backgroundValue) {
-        boardBackgroundBitmap = runCatching { store.loadBoardBackgroundBitmap(currentBoard) }.getOrNull()
+    LaunchedEffect(activeShared?.ownerUserId, currentBoard?.id, currentBoard?.backgroundType, currentBoard?.backgroundValue) {
+        if (activeShared == null) {
+            boardBackgroundBitmap = runCatching { store.loadBoardBackgroundBitmap(currentBoard) }.getOrNull()
+        }
     }
 
     // 사진의 배경을 제거하고 결과를 편집 화면에 전달
@@ -302,17 +398,19 @@ fun SnapApp() {
     // 처리 중이 아닐 때 시스템 사진 선택 화면 열기
     fun pick() { if (!busy) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
-    // 선택한 보드로 전환하고 해당 보드의 스티커 목록 복원
+    // 선택한 내 보드로 전환하고 해당 보드의 스티커 목록 복원
     fun switchBoard(board: Board) {
-        if (board.id == activeBoardId) {
+        if (activeShared == null && board.id == activeBoardId) {
             managingBoards = false
             return
         }
         scope.launch {
             busy = true
             try {
+                activeShared = null
                 stickers = store.openBoard(board.id)
                 activeBoardId = board.id
+                boardBackgroundBitmap = store.loadBoardBackgroundBitmap(board)
                 selected = null
                 pinMode = false
                 selectedPinnedId = null
@@ -325,15 +423,24 @@ fun SnapApp() {
         }
     }
 
-    // 스티커의 고정 배치 상태를 메모리와 데이터베이스에 반영
+    // 스티커의 고정 배치 상태를 메모리와 로컬 또는 공동 보드 서버에 반영
     fun applyPlacement(sticker: Sticker, placement: StickerPlacement, persist: Boolean) {
         stickers = stickers.map { if (it.id == sticker.id) it.copy(placement = placement) else it }
         if (selected?.id == sticker.id) selected = selected?.copy(placement = placement)
         if (persist) {
-            val boardId = activeBoardId
-            scope.launch {
-                runCatching { store.savePlacement(boardId, sticker.id, placement) }
-                    .onFailure { error = "스티커 배치를 저장하지 못했어요." }
+            val shared = activeShared
+            if (shared != null) {
+                scope.launch {
+                    runCatching {
+                        cloud.updateSharedPlacement(shared.ownerUserId, shared.board.id, sticker.id, placement)
+                    }.onFailure { error = "공동 보드 스티커 배치를 저장하지 못했어요." }
+                }
+            } else {
+                val boardId = activeBoardId
+                scope.launch {
+                    runCatching { store.savePlacement(boardId, sticker.id, placement) }
+                        .onFailure { error = "스티커 배치를 저장하지 못했어요." }
+                }
             }
         }
     }
@@ -362,7 +469,12 @@ fun SnapApp() {
                 zIndex = nextZ
             )
         } else {
-            StickerPlacement(fixed = false)
+            sticker.placement.copy(
+                fixed = false,
+                x = relX,
+                y = relY,
+                zIndex = 0
+            )
         }
         applyPlacement(sticker, nextPlacement, persist = true)
         selectedPinnedId = if (nextFixed) sticker.id else if (selectedPinnedId == sticker.id) null else selectedPinnedId
@@ -399,7 +511,8 @@ fun SnapApp() {
     }
 
     BackHandler(
-        showShareDialog ||
+        showMembersDialog ||
+            showShareDialog ||
             showFriendsDialog ||
             showAuthDialog ||
             showAccountDialog ||
@@ -414,6 +527,7 @@ fun SnapApp() {
             grid
     ) {
         when {
+            showMembersDialog -> showMembersDialog = false
             showShareDialog -> showShareDialog = false
             showFriendsDialog -> showFriendsDialog = false
             showAuthDialog -> showAuthDialog = false
@@ -429,14 +543,14 @@ fun SnapApp() {
             else -> camera = false
         }
     }
-    // 전체 화면의 검정 배경과 스카이 블루 테두리를 그리고, 상세·보드 관리·로딩 화면을 위에 겹쳐 표시
-    Box(Modifier.fillMaxSize().background(Color.Black).border(3.dp, Lime, RoundedCornerShape(48.dp))) {
+    // 전체 화면의 검정 배경 위에 상세·보드 관리·로딩 화면을 겹쳐 표시
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         // 상단 메뉴, 본문, 하단 전환 버튼을 세로로 배치하고 덮개 화면이 열리면 배경 흐림 처리
         Column(
             Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .padding(16.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
                 .then(if (selected != null || managingBoards || printing || showAuthDialog || showFriendsDialog) Modifier.blur(20.dp) else Modifier)
         ) {
             if (editing == null) {
@@ -454,7 +568,7 @@ fun SnapApp() {
                             .fillMaxWidth()
                             .padding(bottom = 8.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF172833))
+                            .background(Color(0xFF2B2C30))
                             .border(1.dp, Lime.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                             .clickable { openFriends(initialTab = 2) }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -476,18 +590,35 @@ fun SnapApp() {
                     if (camera) {
                         CameraScreen(onPhoto = ::process, onGallery = ::pick, onError = { error = it })
                     } else {
+                        val session = authSession
+                        val accountLabel = if (session != null) {
+                            "@${session.nickname} ${if (cloudOnline) "ON" else "OFF"}"
+                        } else {
+                            "로그인하기"
+                        }
                         CollectionScreen(
                             board = currentBoard,
+                            boardKey = activeShared?.let { "${it.ownerUserId}:${it.board.id}" } ?: currentBoard?.id,
                             boardBackgroundBitmap = boardBackgroundBitmap,
                             stickers = stickers,
+                            sharedMembers = activeBoardMembers,
+                            friendBadges = friendHighlightBadges,
                             pinMode = pinMode,
                             selectedPinnedId = selectedPinnedId,
                             grid = grid,
                             loaded = loaded,
+                            accountLabel = accountLabel,
+                            accountOnline = session == null || cloudOnline,
+                            accountEnabled = loaded && !busy && !refreshingCloud && !pinMode && selected == null && !managingBoards && !printing,
+                            onAccountClick = {
+                                if (session == null) showAuthDialog = true else showAccountDialog = true
+                            },
+                            onShowMembers = { showMembersDialog = true },
                             onManageBoards = {
                                 pinMode = false
                                 selectedPinnedId = null
                                 managingBoards = true
+                                if (authSession != null) scope.launch { refreshSocial() }
                             },
                             onTogglePinMode = {
                                 if (pinMode) {
@@ -499,7 +630,9 @@ fun SnapApp() {
                                     selectedPinnedId = null
                                 }
                             },
-                            onShareBoard = ::openShareBoard,
+                            onShareBoard = {
+                                if (activeShared != null) showMembersDialog = true else openShareBoard()
+                            },
                             onAdd = ::pick,
                             onToggleGrid = {
                                 pinMode = false
@@ -507,7 +640,9 @@ fun SnapApp() {
                                 grid = !grid
                             },
                             onSelect = { selected = it },
-                            onEditTags = ::openTagEditor,
+                            onEditTags = { target ->
+                                if (activeShared == null) openTagEditor(target)
+                            },
                             onTogglePin = ::toggleStickerPin,
                             onSelectPinned = { selectedPinnedId = it },
                             onPlacementChange = ::applyPlacement,
@@ -517,30 +652,8 @@ fun SnapApp() {
                         )
                     }
                 }
-                if (!camera) {
-                    val session = authSession
-                    val statusLabel = if (session != null) {
-                        "@${session.nickname} ${if (cloudOnline) "ON" else "OFF"}"
-                    } else {
-                        "로컬 모드 · 로그인"
-                    }
-                    TextButton(
-                        onClick = {
-                            if (session == null) showAuthDialog = true else showAccountDialog = true
-                        },
-                        enabled = loaded && !busy && !refreshingCloud && !pinMode && selected == null && !managingBoards && !printing,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 32.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) {
-                        Text(
-                            statusLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (session != null && !cloudOnline) Color.Gray else Lime
-                        )
-                    }
-                }
                 // 화면 하단 좌측에 출력 신청, 중앙에 카메라·수집함 전환, 우측에 친구 관리 버튼을 배치
-                Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp)) {
+                Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
                     if (!camera) {
                         Box(Modifier.align(Alignment.CenterStart)) {
                             RoundButton("🖨", "출력 신청", size = 48, onClick = ::openPrintScreen)
@@ -589,7 +702,12 @@ fun SnapApp() {
                             busy = true
                             try {
                                 val image = withContext(Dispatchers.Default) { outlined(requireNotNull(editing)) }
-                                val sticker = store.add(image, stickers, activeBoardId)
+                                val shared = activeShared
+                                val sticker = if (shared != null) {
+                                    cloud.addStickerToSharedBoard(shared.ownerUserId, shared.board.id, image, stickers.size)
+                                } else {
+                                    store.add(image, stickers, activeBoardId)
+                                }
                                 stickers = stickers + sticker; editing = null; original = null; camera = false; grid = false
                             } catch (e: Exception) { error = e.message ?: "저장하지 못했어요." }
                             finally { busy = false }
@@ -601,9 +719,13 @@ fun SnapApp() {
             BoardManager(
                 boards = boards,
                 activeBoardId = activeBoardId,
+                sharedBoards = sharedBoards,
+                activeSharedKey = activeShared?.let { "${it.ownerUserId}:${it.board.id}" },
                 onSelect = ::switchBoard,
+                onSelectShared = ::openSharedBoard,
                 onCreate = { name ->
                     val (updatedBoards, created) = store.createBoard(name, switchToBoard = true)
+                    activeShared = null
                     boards = updatedBoards
                     activeBoardId = created.id
                     stickers = emptyList()
@@ -710,13 +832,23 @@ fun SnapApp() {
             StickerDetail(
                 sticker = item,
                 onSaveMemo = { memo ->
-                    val updated = store.updateMemo(item.id, memo, stickers)
-                    stickers = updated
-                    selected = updated.first { it.id == item.id }
+                    val shared = activeShared
+                    if (shared != null) {
+                        cloud.updateSharedMemo(shared.ownerUserId, shared.board.id, item.id, memo)
+                        val updated = stickers.map { if (it.id == item.id) it.copy(memo = memo) else it }
+                        stickers = updated
+                        selected = updated.first { it.id == item.id }
+                    } else {
+                        val updated = store.updateMemo(item.id, memo, stickers)
+                        stickers = updated
+                        selected = updated.first { it.id == item.id }
+                    }
                 },
                 onClose = { selected = null },
                 onDelete = {
-                    scope.launch {
+                    if (activeShared != null) {
+                        error = "공동 보드의 스티커는 소유자만 삭제할 수 있어요."
+                    } else scope.launch {
                         try {
                             store.delete(item)
                             stickers = stickers.filterNot { it.id == item.id }
@@ -791,6 +923,8 @@ fun SnapApp() {
                             cloudOnline = false
                             friendsState = FriendsState()
                             invitesState = BoardInvitesState()
+                            sharedBoards = emptyList()
+                            activeShared = null
                             stickers = emptyList()
                             boards = emptyList()
                             activeBoardId = HOME_BOARD_ID
@@ -832,6 +966,7 @@ fun SnapApp() {
                 onRespondInvite = { inviteId, accept ->
                     cloud.respondBoardInvite(inviteId, accept)
                     invitesState = cloud.listBoardInvites()
+                    sharedBoards = cloud.listSharedBoards()
                 },
                 onRefresh = ::refreshSocial,
                 onClose = { showFriendsDialog = false }
@@ -854,6 +989,20 @@ fun SnapApp() {
                 },
                 onOpenFriends = { openFriends(0) },
                 onDismiss = { showShareDialog = false }
+            )
+        }
+        val membersBoard = currentBoard
+        if (showMembersDialog && activeSession != null && membersBoard != null && activeBoardMembers.isNotEmpty()) {
+            val boardTitle = if (membersBoard.isDefault) membersBoard.name else "#${membersBoard.name}"
+            SharedBoardMembersDialog(
+                boardTitle = boardTitle,
+                members = activeBoardMembers,
+                isCurrentUserOwner = activeShared == null,
+                onRemoveMember = { inviteId ->
+                    cloud.removeBoardInvite(inviteId)
+                    invitesState = cloud.listBoardInvites()
+                },
+                onDismiss = { showMembersDialog = false }
             )
         }
         // 처리 중에는 어두운 덮개를 표시하고 아래 화면의 터치 입력 차단

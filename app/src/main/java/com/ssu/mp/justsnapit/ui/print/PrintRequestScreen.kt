@@ -209,7 +209,7 @@ internal fun PrintRequestScreen(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isPicked) Color(0xFF172833) else Charcoal)
+                                        .background(if (isPicked) Color(0xFF2B2C30) else Charcoal)
                                         .border(
                                             1.dp,
                                             if (isPicked) Lime else Color.White.copy(alpha = 0.12f),
@@ -285,7 +285,7 @@ internal fun PrintRequestScreen(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(if (checked) Color(0xFF172833) else Charcoal)
+                                                .background(if (checked) Color(0xFF2B2C30) else Charcoal)
                                                 .border(
                                                     1.dp,
                                                     if (checked) Lime else Color.White.copy(alpha = 0.12f),
@@ -748,7 +748,7 @@ private fun ChoiceChip(
     Column(
         modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Color(0xFF172833) else Charcoal)
+            .background(if (selected) Color(0xFF2B2C30) else Charcoal)
             .border(
                 1.dp,
                 if (selected) Lime else Color.White.copy(alpha = 0.14f),

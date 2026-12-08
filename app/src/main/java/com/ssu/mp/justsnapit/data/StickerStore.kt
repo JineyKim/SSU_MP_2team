@@ -188,12 +188,12 @@ class StickerStore(private val context: Context, private val database: StickerDa
         prepareStorage()
         val current = boardDao.findBoardById(boardId)
         check(current != null) { "보드를 찾을 수 없어요." }
-        val bitmap = decode(uri)
+        val bitmap = decode(uri, maxDimension = 4096)
         val fileName = "bg_${boardId}_${System.currentTimeMillis()}.jpg"
         val targetFile = File(backgroundDir, fileName)
         try {
             targetFile.outputStream().use {
-                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it)) { "배경 이미지를 저장하지 못했어요." }
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, it)) { "배경 이미지를 저장하지 못했어요." }
             }
             check(boardDao.updateBackground(boardId, BG_TYPE_IMAGE, fileName, System.currentTimeMillis()) == 1) {
                 "배경을 변경하지 못했어요."
@@ -210,12 +210,16 @@ class StickerStore(private val context: Context, private val database: StickerDa
         }
     }
 
-    // 사진 배경이 설정된 보드의 비트맵을 로드
+    // 사진 배경이 설정된 보드의 비트맵을 원본 해상도와 32비트 색상으로 로드
     suspend fun loadBoardBackgroundBitmap(board: Board?): Bitmap? = withContext(Dispatchers.IO) {
         if (board == null || board.backgroundType != BG_TYPE_IMAGE || board.backgroundValue.isBlank()) return@withContext null
         val file = File(backgroundDir, board.backgroundValue)
         if (!file.isFile) return@withContext null
-        BitmapFactory.decodeFile(file.path)
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+        }
+        BitmapFactory.decodeFile(file.path, options)
     }
 
     // 삭제 대상 태그 보드의 단독 태그 스티커 수와 다중 태그 스티커 수를 조회
@@ -569,11 +573,11 @@ class StickerStore(private val context: Context, private val database: StickerDa
         )
     }
 
-    // 사진을 읽고 크기를 제한하여 비트맵으로 반환
-    suspend fun decode(uri: Uri): Bitmap = withContext(Dispatchers.IO) {
+    // 사진을 읽고 지정한 최대 해상도 이내로 비트맵을 반환
+    suspend fun decode(uri: Uri, maxDimension: Int = 2048): Bitmap = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT >= 28) {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-                val ratio = min(1f, 1400f / max(info.size.width, info.size.height))
+                val ratio = min(1f, maxDimension.toFloat() / max(info.size.width, info.size.height))
                 decoder.setTargetSize(max(1, (info.size.width * ratio).toInt()), max(1, (info.size.height * ratio).toInt()))
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
@@ -581,7 +585,7 @@ class StickerStore(private val context: Context, private val database: StickerDa
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
             val options = BitmapFactory.Options()
-            while (max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 1600) options.inSampleSize *= 2
+            while (max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > maxDimension) options.inSampleSize *= 2
             context.contentResolver.openInputStream(uri).use { requireNotNull(BitmapFactory.decodeStream(it, null, options)) }
         }
     }
@@ -595,7 +599,7 @@ suspend fun cutOut(bitmap: Bitmap): Bitmap {
     }
 }
 
-// 투명 여백을 자르고 이미지 크기를 조정한 뒤 흰색 테두리를 추가
+// 투명 여백을 자르고 고해상도 크기를 유지한 뒤 비율에 맞는 흰색 테두리를 추가
 fun outlined(source: Bitmap): Bitmap {
     val pixels = IntArray(source.width * source.height)
     source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
@@ -608,10 +612,10 @@ fun outlined(source: Bitmap): Bitmap {
     }
     require(right >= left) { "남아 있는 피사체가 없어요." }
     val crop = Bitmap.createBitmap(source, left, top, right - left + 1, bottom - top + 1)
-    val ratio = min(1f, 700f / max(crop.width, crop.height))
+    val ratio = min(1f, 1280f / max(crop.width, crop.height))
     val scaled =
         crop.scale(max(1, (crop.width * ratio).toInt()), max(1, (crop.height * ratio).toInt()))
-    val border = 14
+    val border = max(14, (max(scaled.width, scaled.height) * 0.022f).toInt())
     val result = createBitmap(scaled.width + border * 2, scaled.height + border * 2)
     val canvas = Canvas(result)
     val mask = scaled.extractAlpha()

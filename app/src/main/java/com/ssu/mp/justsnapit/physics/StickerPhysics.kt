@@ -22,6 +22,7 @@ internal class StickerPhysics {
         private set
     private var angularVelocity = 0f
 
+    var scale = 1f
     var dragging = false
         private set
     var placed = false
@@ -30,9 +31,10 @@ internal class StickerPhysics {
     // 수집함 너비와 목록 순서를 기준으로 스티커의 초기 가로 위치 설정
     fun place(width: Float, size: Float, index: Int) {
         if (placed) return
-        val span = (width - size).coerceAtLeast(0f)
+        val eff = size * scale
+        val span = (width - eff).coerceAtLeast(0f)
         x = span * ((index * 0.31f + 0.18f) % 1f)
-        y = (-size * 0.8f - (index % 5) * (size * 0.55f))
+        y = (-eff * 0.8f - (index % 5) * (eff * 0.55f))
         vx = ((index % 3) - 1) * 45f
         vy = 0f
         angle = ((index % 5) - 2) * 5f
@@ -60,8 +62,9 @@ internal class StickerPhysics {
         x += vx * dt
         y += vy * dt
 
-        val wall = (width - size).coerceAtLeast(0f)
-        val floor = (height - size).coerceAtLeast(0f)
+        val eff = size * scale
+        val wall = (width - eff).coerceAtLeast(0f)
+        val floor = (height - eff).coerceAtLeast(0f)
 
         // 좌우 벽 충돌과 부드러운 반사 처리
         if (x < 0f) {
@@ -100,8 +103,9 @@ internal class StickerPhysics {
 
     // 충돌 해결 후 스티커가 보드 경계 밖으로 나가지 않도록 위치 보정
     fun clampBounds(width: Float, height: Float, size: Float) {
-        val wall = (width - size).coerceAtLeast(0f)
-        val floor = (height - size).coerceAtLeast(0f)
+        val eff = size * scale
+        val wall = (width - eff).coerceAtLeast(0f)
+        val floor = (height - eff).coerceAtLeast(0f)
         if (x < 0f) { x = 0f; if (vx < 0f) vx *= -0.25f }
         if (x > wall) { x = wall; if (vx > 0f) vx *= -0.25f }
         if (y < 0f) { y = 0f; if (vy < 0f) vy *= -0.25f }
@@ -118,8 +122,9 @@ internal class StickerPhysics {
 
     // 손가락 이동량을 위치와 부드러운 관성 속도에 반영
     fun dragBy(dx: Float, dy: Float, width: Float, height: Float, size: Float) {
-        x = (x + dx).coerceIn(0f, (width - size).coerceAtLeast(0f))
-        y = (y + dy).coerceIn(0f, (height - size).coerceAtLeast(0f))
+        val eff = size * scale
+        x = (x + dx).coerceIn(0f, (width - eff).coerceAtLeast(0f))
+        y = (y + dy).coerceIn(0f, (height - eff).coerceAtLeast(0f))
         val targetVx = (dx * 30f).coerceIn(-1300f, 1300f)
         val targetVy = (dy * 30f).coerceIn(-1300f, 1300f)
         vx = vx * 0.65f + targetVx * 0.35f
@@ -141,16 +146,20 @@ internal class StickerPhysics {
             height: Float,
             size: Float
         ) {
-            val bodyRadius = size * 0.38f
-            val minDist = bodyRadius * 2f
+            val baseRadius = size * 0.38f
             val restitution = 0.34f
             for (i in 0 until bodies.size) {
                 val a = bodies[i]
+                val halfA = size * 0.5f * a.scale
+                val ra = baseRadius * a.scale
                 for (j in i + 1 until bodies.size) {
                     val b = bodies[j]
-                    val dx = b.x - a.x
-                    val dy = b.y - a.y
+                    val halfB = size * 0.5f * b.scale
+                    val rb = baseRadius * b.scale
+                    val dx = (b.x + halfB) - (a.x + halfA)
+                    val dy = (b.y + halfB) - (a.y + halfA)
                     val dist = hypot(dx, dy)
+                    val minDist = ra + rb
                     if (dist >= minDist) continue
 
                     val nx: Float
@@ -216,12 +225,13 @@ internal class StickerPhysics {
             }
             // 고정된 스티커를 움직이지 않는 장애물로 취급해 비고정 스티커와 충돌 처리
             if (obstacles.isNotEmpty()) {
-                val halfSize = size * 0.5f
                 for (body in bodies) {
                     if (body.dragging) continue
+                    val halfBody = size * 0.5f * body.scale
+                    val bodyRadius = baseRadius * body.scale
                     for (obstacle in obstacles) {
-                        val cx = body.x + halfSize
-                        val cy = body.y + halfSize
+                        val cx = body.x + halfBody
+                        val cy = body.y + halfBody
                         val dx = cx - obstacle.centerX
                         val dy = cy - obstacle.centerY
                         val dist = hypot(dx, dy)
